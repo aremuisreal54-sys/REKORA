@@ -1,0 +1,852 @@
+"use client";
+
+import { useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  addPaymentAction,
+  cancelSaleAction,
+  correctSaleAction,
+  findPaymentByRequestIdAction,
+  reversePaymentAction,
+} from "@/app/actions";
+import { StatusBadge } from "@/components/status-badge";
+import { formatCalendarDate, getLagosTodayISO } from "@/lib/dates";
+import { parseLineItemsFromDescription } from "@/lib/line-items";
+import {
+  formatKoboAsNaira,
+  koboToNairaInputString,
+  parseNairaInputToKobo,
+} from "@/lib/money";
+import type { PaymentMethod, SaleDetail } from "@/lib/types";
+
+export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
+  const router = useRouter();
+  const parsedLineItems = parseLineItemsFromDescription(sale.description);
+
+  const [mode, setMode] = useState<
+    "view" | "add-payment" | "record-refund" | "correct" | "cancel"
+  >("view");
+  const [paymentRequestId, setPaymentRequestId] = useState(() =>
+    crypto.randomUUID()
+  );
+  const [amountText, setAmountText] = useState("");
+  const [paidOn, setPaidOn] = useState(() => getLagosTodayISO());
+  const [method, setMethod] = useState<PaymentMethod>("transfer");
+  const [paymentNote, setPaymentNote] = useState("");
+
+  // T4 cancel-with-refund state
+  const [cancelRefundChoice, setCancelRefundChoice] = useState<
+    "refund" | "keep"
+  >("refund");
+  const [cancelRefundText, setCancelRefundText] = useState(() =>
+    koboToNairaInputString(sale.paid_kobo)
+  );
+  const [cancelRefundMethod, setCancelRefundMethod] =
+    useState<PaymentMethod>("transfer");
+  const [cancelRefundRequestId, setCancelRefundRequestId] = useState(() =>
+    crypto.randomUUID()
+  );
+
+  const [editDesc, setEditDesc] = useState(sale.description);
+  const [editTotalText, setEditTotalText] = useState(() =>
+    koboToNairaInputString(sale.total_kobo)
+  );
+  const [editSaleDate, setEditSaleDate] = useState(sale.sale_date);
+  const [editDueDate, setEditDueDate] = useState(sale.due_date ?? "");
+  const [editNote, setEditNote] = useState(sale.note ?? "");
+
+  const [busy, setBusy] = useState(false);
+  const inFlightRef = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const parsedPayKobo = parseNairaInputToKobo(amountText);
+  const previewNewBalance =
+    parsedPayKobo !== null ? sale.balance_kobo - parsedPayKobo : null;
+  const previewRemainingPaid =
+    parsedPayKobo !== null ? sale.paid_kobo - parsedPayKobo : null;
+
+  function ensureOnline(): boolean {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setError(
+        "Not saved yet. You are offline — connect to mobile data or Wi-Fi and try again."
+      );
+      return false;
+    }
+    return true;
+  }
+
+  async function handleAddPaymentOrRefund(
+    e: React.FormEvent,
+    kind: "payment" | "refund"
+  ) {
+    e.preventDefault();
+    if (inFlightRef.current) return;
+    setError(null);
+    setFeedback(null);
+
+    if (parsedPayKobo === null || parsedPayKobo <= 0) {
+      setError(
+        kind === "refund"
+          ? "Please enter a valid refund amount."
+          : "Please enter a valid payment amount."
+      );
+      return;
+    }
+
+    if (!ensureOnline()) return;
+
+    inFlightRef.current = true;
+    setBusy(true);
+    try {
+      const res = await addPaymentAction({
+        saleId: sale.id,
+        amountKobo: parsedPayKobo,
+        paidOn,
+        method,
+        kind,
+        note: paymentNote.trim() || null,
+        clientRequestId: paymentRequestId,
+      });
+
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+
+      setAmountText("");
+      setPaymentNote("");
+      setPaymentRequestId(crypto.randomUUID());
+      setMode("view");
+      if (kind === "refund") {
+        setFeedback(
+          `Refund of ${formatKoboAsNaira(parsedPayKobo)} recorded.`
+        );
+      } else {
+        setFeedback(
+          res.data.balance_kobo === 0
+            ? "Payment recorded. This sale is now paid in full!"
+            : `Payment recorded. ${sale.customer_name} still has ${formatKoboAsNaira(
+                res.data.balance_kobo
+              )} to pay.`
+        );
+      }
+      router.refresh();
+    } catch {
+      try {
+        const recovered = await findPaymentByRequestIdAction(
+          sale.id,
+          paymentRequestId
+        );
+        if (recovered) {
+          setAmountText("");
+          setPaymentNote("");
+          setPaymentRequestId(crypto.randomUUID());
+          setMode("view");
+          setFeedback(
+            kind === "refund"
+              ? "Refund recorded."
+              : recovered.balance_kobo === 0
+              ? "Payment recorded. This sale is now paid in full!"
+              : `Payment recorded. ${sale.customer_name} still has ${formatKoboAsNaira(
+                  recovered.balance_kobo
+                )} to pay.`
+          );
+          router.refresh();
+          return;
+        }
+      } catch {
+        // Still unreachable
+      }
+      setError("Not saved yet. Try again.");
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleCorrectSale(e: React.FormEvent) {
+    e.preventDefault();
+    if (inFlightRef.current) return;
+    setError(null);
+    setFeedback(null);
+
+    const newTotalKobo = parseNairaInputToKobo(editTotalText);
+    if (newTotalKobo === null || newTotalKobo <= 0) {
+      setError("Please enter a valid total amount.");
+      return;
+    }
+
+    if (!ensureOnline()) return;
+
+    inFlightRef.current = true;
+    setBusy(true);
+    try {
+      const res = await correctSaleAction({
+        saleId: sale.id,
+        description: editDesc,
+        totalKobo: newTotalKobo,
+        saleDate: editSaleDate,
+        dueDate: editDueDate || null,
+        note: editNote || null,
+      });
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setMode("view");
+      setFeedback("Sale updated and recorded in change history.");
+      router.refresh();
+    } catch {
+      setError("Not saved yet. Try again.");
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleReversePayment(paymentId: string) {
+    if (inFlightRef.current) return;
+    setError(null);
+    setFeedback(null);
+    if (!ensureOnline()) return;
+
+    inFlightRef.current = true;
+    setBusy(true);
+    try {
+      const res = await reversePaymentAction(paymentId, sale.id);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setFeedback("Payment marked as reversed.");
+      router.refresh();
+    } catch {
+      setError("Not saved yet. Try again.");
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelSale() {
+    if (inFlightRef.current) return;
+    setError(null);
+    setFeedback(null);
+
+    let refundAmountKobo = 0;
+    if (sale.paid_kobo > 0 && cancelRefundChoice === "refund") {
+      const parsed = parseNairaInputToKobo(cancelRefundText);
+      if (parsed === null || parsed <= 0) {
+        setError("Please enter a valid refund amount, or choose to keep the payment on record.");
+        return;
+      }
+      if (parsed > sale.paid_kobo) {
+        setError("Refund cannot be more than what the customer has paid.");
+        return;
+      }
+      refundAmountKobo = parsed;
+    }
+
+    if (!ensureOnline()) return;
+
+    inFlightRef.current = true;
+    setBusy(true);
+    try {
+      const res = await cancelSaleAction({
+        saleId: sale.id,
+        refundAmountKobo,
+        refundMethod: cancelRefundMethod,
+        refundDate: getLagosTodayISO(),
+        refundClientRequestId: cancelRefundRequestId,
+      });
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setCancelRefundRequestId(crypto.randomUUID());
+      setMode("view");
+      setFeedback(
+        refundAmountKobo > 0
+          ? `Sale cancelled and refund of ${formatKoboAsNaira(refundAmountKobo)} recorded.`
+          : "Sale marked as cancelled."
+      );
+      router.refresh();
+    } catch {
+      setError("Not saved yet. Try again.");
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Main summary card */}
+      <section className="rounded-2xl border border-border bg-white p-5 shadow-xs">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <Link
+              href={`/customers/${sale.customer_id}`}
+              className="text-sm font-semibold text-forest hover:underline"
+            >
+              {sale.customer_name}
+            </Link>
+            <h1 className="mt-0.5 font-heading text-xl font-bold text-charcoal">
+              {sale.description}
+            </h1>
+            <p className="mt-1 text-xs text-muted">
+              Sold {formatCalendarDate(sale.sale_date)}
+              {sale.due_date ? ` · Due ${formatCalendarDate(sale.due_date)}` : ""}
+            </p>
+            {parsedLineItems && (
+              <ul className="mt-2 space-y-0.5 text-xs text-muted">
+                {parsedLineItems.map((item, index) => (
+                  <li key={index}>
+                    {item.quantity}x {item.name} — {item.subtotalText}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <StatusBadge status={sale.status} />
+        </div>
+
+        <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#f8fbf9] p-3.5 text-center">
+          <div>
+            <p className="text-[11px] text-muted">Total</p>
+            <p className="mt-0.5 font-heading text-sm font-bold text-charcoal">
+              {formatKoboAsNaira(sale.total_kobo)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] text-muted">Net paid</p>
+            <p className="mt-0.5 font-heading text-sm font-bold text-forest">
+              {formatKoboAsNaira(sale.paid_kobo)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] text-muted">Balance</p>
+            <p className="mt-0.5 font-heading text-sm font-bold text-charcoal">
+              {sale.status_flag === "cancelled"
+                ? "Cancelled"
+                : sale.balance_kobo === 0
+                ? "Paid"
+                : formatKoboAsNaira(sale.balance_kobo)}
+            </p>
+          </div>
+        </div>
+
+        {sale.note && (
+          <p className="mt-3 text-xs text-muted">Note: {sale.note}</p>
+        )}
+
+        {feedback && (
+          <p className="mt-3 rounded-xl bg-mint-soft px-3.5 py-2.5 text-xs font-semibold text-forest">
+            {feedback}
+          </p>
+        )}
+
+        {error && (
+          <p className="mt-3 rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+            {error}
+          </p>
+        )}
+
+        {/* Primary actions */}
+        {mode === "view" && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {sale.status_flag === "active" && sale.balance_kobo > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setAmountText("");
+                  setMode("add-payment");
+                }}
+                className="flex-1 rounded-xl bg-forest px-4 py-3 text-sm font-bold text-white transition hover:bg-forest-dark"
+              >
+                Add payment
+              </button>
+            )}
+            {sale.paid_kobo > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setAmountText(koboToNairaInputString(sale.paid_kobo));
+                  setMode("record-refund");
+                }}
+                className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-charcoal hover:bg-cream"
+              >
+                Record refund
+              </button>
+            )}
+            {sale.status_flag === "active" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setMode("correct");
+                }}
+                className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+              >
+                Correct
+              </button>
+            )}
+            {sale.status_flag === "active" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setCancelRefundText(koboToNairaInputString(sale.paid_kobo));
+                  setCancelRefundChoice(sale.paid_kobo > 0 ? "refund" : "keep");
+                  setMode("cancel");
+                }}
+                className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+              >
+                Cancel sale
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Add Payment or Record Refund Form */}
+      {(mode === "add-payment" || mode === "record-refund") && (
+        <form
+          onSubmit={(e) =>
+            handleAddPaymentOrRefund(
+              e,
+              mode === "record-refund" ? "refund" : "payment"
+            )
+          }
+          className="space-y-4 rounded-2xl border border-forest/30 bg-white p-5 shadow-xs"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="font-heading text-base font-bold text-charcoal">
+              {mode === "record-refund" ? "Record a refund" : "Add payment"}
+            </h2>
+            {mode === "add-payment" ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setAmountText(koboToNairaInputString(sale.balance_kobo))
+                }
+                className="text-xs font-semibold text-forest hover:underline"
+              >
+                Pay full balance ({formatKoboAsNaira(sale.balance_kobo)})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  setAmountText(koboToNairaInputString(sale.paid_kobo))
+                }
+                className="text-xs font-semibold text-forest hover:underline"
+              >
+                Refund full paid ({formatKoboAsNaira(sale.paid_kobo)})
+              </button>
+            )}
+          </div>
+
+          <div>
+            <label
+              htmlFor="add-pay-amount"
+              className="block text-sm font-semibold text-charcoal"
+            >
+              Amount (₦)
+            </label>
+            <input
+              id="add-pay-amount"
+              type="text"
+              inputMode="decimal"
+              value={amountText}
+              onChange={(e) => setAmountText(e.target.value)}
+              placeholder="e.g. 15,000 or 15k"
+              className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-3 text-base text-charcoal outline-none focus:border-forest"
+            />
+            {mode === "add-payment" &&
+              previewNewBalance !== null &&
+              parsedPayKobo !== null &&
+              parsedPayKobo > 0 && (
+                <p
+                  className={`mt-1 text-xs font-semibold ${
+                    previewNewBalance < 0 ? "text-rose-700" : "text-forest"
+                  }`}
+                >
+                  {previewNewBalance < 0
+                    ? "That's more than the customer owes."
+                    : previewNewBalance === 0
+                    ? "New balance after saving: Paid in full"
+                    : `New balance after saving: ${formatKoboAsNaira(
+                        previewNewBalance
+                      )}`}
+                </p>
+              )}
+            {mode === "record-refund" &&
+              previewRemainingPaid !== null &&
+              parsedPayKobo !== null &&
+              parsedPayKobo > 0 && (
+                <p
+                  className={`mt-1 text-xs font-semibold ${
+                    previewRemainingPaid < 0 ? "text-rose-700" : "text-forest"
+                  }`}
+                >
+                  {previewRemainingPaid < 0
+                    ? "Refund cannot be more than what the customer has paid."
+                    : `Net paid after refund: ${formatKoboAsNaira(
+                        previewRemainingPaid
+                      )}`}
+                </p>
+              )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            {(["transfer", "cash", "other"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMethod(m)}
+                className={`rounded-xl border py-2.5 text-xs font-semibold capitalize ${
+                  method === m
+                    ? "border-forest bg-mint-soft text-forest"
+                    : "border-border text-muted"
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="add-pay-date"
+                className="block text-xs font-semibold text-charcoal"
+              >
+                Date
+              </label>
+              <input
+                id="add-pay-date"
+                type="date"
+                value={paidOn}
+                onChange={(e) => setPaidOn(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm text-charcoal outline-none focus:border-forest"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="add-pay-note"
+                className="block text-xs font-semibold text-charcoal"
+              >
+                Note (optional)
+              </label>
+              <input
+                id="add-pay-note"
+                type="text"
+                value={paymentNote}
+                onChange={(e) => setPaymentNote(e.target.value)}
+                placeholder={
+                  mode === "record-refund" ? "e.g. Returned shirt" : "e.g. OPay alert"
+                }
+                className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm text-charcoal outline-none focus:border-forest"
+              />
+            </div>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setMode("view")}
+              className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-charcoal"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex-1 rounded-xl bg-forest px-4 py-3 text-sm font-bold text-white transition hover:bg-forest-dark disabled:opacity-60"
+            >
+              {busy
+                ? "Saving..."
+                : mode === "record-refund"
+                ? "Confirm refund"
+                : "Confirm payment"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Correct Sale Form */}
+      {mode === "correct" && (
+        <form
+          onSubmit={handleCorrectSale}
+          className="space-y-4 rounded-2xl border border-border bg-white p-5 shadow-xs"
+        >
+          <h2 className="font-heading text-base font-bold text-charcoal">
+            Correct sale details
+          </h2>
+          <div>
+            <label className="block text-xs font-semibold text-charcoal">
+              What was sold
+            </label>
+            <input
+              type="text"
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm outline-none focus:border-forest"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-charcoal">
+              Total (₦)
+            </label>
+            <input
+              type="text"
+              value={editTotalText}
+              onChange={(e) => setEditTotalText(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm outline-none focus:border-forest"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-charcoal">
+                Sale date
+              </label>
+              <input
+                type="date"
+                value={editSaleDate}
+                onChange={(e) => setEditSaleDate(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm outline-none focus:border-forest"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-charcoal">
+                Due date (optional)
+              </label>
+              <input
+                type="date"
+                value={editDueDate}
+                onChange={(e) => setEditDueDate(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm outline-none focus:border-forest"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-charcoal">
+              Note
+            </label>
+            <input
+              type="text"
+              value={editNote}
+              onChange={(e) => setEditNote(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm outline-none focus:border-forest"
+            />
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setMode("view")}
+              className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex-1 rounded-xl bg-forest px-4 py-2.5 text-sm font-bold text-white"
+            >
+              {busy ? "Saving..." : "Save correction"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Cancel confirmation (T4: refund or keep payment on record) */}
+      {mode === "cancel" && (
+        <div className="space-y-4 rounded-2xl border border-rose-200 bg-rose-50/70 p-5">
+          <div>
+            <h2 className="font-heading text-base font-bold text-rose-900">
+              Cancel this sale?
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-rose-800">
+              {sale.paid_kobo > 0
+                ? `The customer has paid ${formatKoboAsNaira(
+                    sale.paid_kobo
+                  )}. Choose whether to record a refund now or leave the payment on record.`
+                : "This sale will stay in history as cancelled and drop off your Owing list."}
+            </p>
+          </div>
+
+          {sale.paid_kobo > 0 && (
+            <div className="space-y-3 rounded-xl border border-rose-200 bg-white p-3.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCancelRefundChoice("refund")}
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    cancelRefundChoice === "refund"
+                      ? "border-forest bg-mint-soft text-forest"
+                      : "border-border text-muted"
+                  }`}
+                >
+                  Record a refund
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCancelRefundChoice("keep")}
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    cancelRefundChoice === "keep"
+                      ? "border-charcoal bg-cream text-charcoal"
+                      : "border-border text-muted"
+                  }`}
+                >
+                  Keep on record
+                </button>
+              </div>
+
+              {cancelRefundChoice === "refund" ? (
+                <div className="space-y-2.5">
+                  <div>
+                    <label
+                      htmlFor="cancel-refund-amount"
+                      className="block text-xs font-semibold text-charcoal"
+                    >
+                      Refund amount (₦)
+                    </label>
+                    <input
+                      id="cancel-refund-amount"
+                      type="text"
+                      inputMode="decimal"
+                      value={cancelRefundText}
+                      onChange={(e) => setCancelRefundText(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm text-charcoal outline-none focus:border-forest"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(["transfer", "cash", "other"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setCancelRefundMethod(m)}
+                        className={`rounded-xl border py-2 text-xs font-semibold capitalize ${
+                          cancelRefundMethod === m
+                            ? "border-forest bg-mint-soft text-forest"
+                            : "border-border text-muted"
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted">
+                  Existing payments ({formatKoboAsNaira(sale.paid_kobo)}) stay in history, and you can still record a refund later if needed.
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setMode("view")}
+              className="rounded-xl border border-border bg-white px-4 py-2.5 text-xs font-semibold text-charcoal"
+            >
+              Keep sale
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleCancelSale}
+              className="flex-1 rounded-xl bg-rose-700 px-4 py-2.5 text-xs font-bold text-white"
+            >
+              {busy
+                ? "Cancelling..."
+                : sale.paid_kobo > 0 && cancelRefundChoice === "refund"
+                ? "Cancel & record refund"
+                : "Yes, cancel sale"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Payments list */}
+      <section className="space-y-2.5 rounded-2xl border border-border bg-white p-5">
+        <h2 className="font-heading text-base font-bold text-charcoal">
+          Payments &amp; refunds ({sale.payments.length})
+        </h2>
+        {sale.payments.length === 0 ? (
+          <p className="text-xs text-muted">No payments recorded yet.</p>
+        ) : (
+          <div className="divide-y divide-border">
+            {sale.payments.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
+              >
+                <div>
+                  <p
+                    className={`text-sm font-semibold ${
+                      p.reversed
+                        ? "line-through text-muted"
+                        : p.kind === "refund"
+                        ? "text-rose-700"
+                        : "text-charcoal"
+                    }`}
+                  >
+                    {p.kind === "refund" ? "Refund: -" : ""}
+                    {formatKoboAsNaira(p.amount_kobo)}
+                  </p>
+                  <p className="text-xs capitalize text-muted">
+                    {formatCalendarDate(p.paid_on)} · {p.method}
+                    {p.note ? ` · ${p.note}` : ""}
+                    {p.reversed ? " · Reversed" : ""}
+                  </p>
+                </div>
+                {!p.reversed && sale.status_flag === "active" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleReversePayment(p.id)}
+                    className="rounded-lg border border-border px-2.5 py-1 text-xs font-semibold text-muted hover:bg-rose-50 hover:text-rose-800"
+                  >
+                    Reverse
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Change history */}
+      {sale.history.length > 0 && (
+        <section className="space-y-2.5 rounded-2xl border border-border bg-white p-5">
+          <h2 className="font-heading text-base font-bold text-charcoal">
+            Change history
+          </h2>
+          <div className="space-y-2.5">
+            {sale.history.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl bg-[#f8fbf9] p-3 text-xs"
+              >
+                <p className="font-semibold text-charcoal">{item.summary}</p>
+                {item.before_text && (
+                  <p className="mt-1 text-muted">Before: {item.before_text}</p>
+                )}
+                {item.after_text && (
+                  <p className="text-forest">After: {item.after_text}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

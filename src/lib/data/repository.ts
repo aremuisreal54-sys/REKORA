@@ -1,0 +1,651 @@
+import { cookies } from "next/headers";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  validateAddPaymentInput,
+  validateCorrectSaleInput,
+  validateCreateSaleInput,
+} from "@/lib/calculations";
+import { getLagosTodayISO } from "@/lib/dates";
+import {
+  customersLimitMessage,
+  getLagosMonthRange,
+  getPilotLimits,
+  salesThisMonthMessage,
+} from "@/lib/limits";
+import type {
+  ActionResult,
+  AddPaymentInput,
+  Business,
+  CancelSaleInput,
+  ChangeHistoryEntry,
+  CorrectSaleInput,
+  CreateSaleInput,
+  CustomerDetail,
+  CustomerWithSummary,
+  Payment,
+  SaleDetail,
+  SaleWithSummary,
+} from "@/lib/types";
+import { DEFAULT_DEMO_OWNER_ID, demoStore } from "./demo-store";
+
+export const DEMO_OWNER_COOKIE = "rekora_demo_owner";
+
+async function getDemoOwnerId(): Promise<string> {
+  try {
+    const cookieStore = await cookies();
+    const value = cookieStore.get(DEMO_OWNER_COOKIE)?.value?.trim();
+    return value || DEFAULT_DEMO_OWNER_ID;
+  } catch {
+    return DEFAULT_DEMO_OWNER_ID;
+  }
+}
+
+/**
+ * Ensures the signed-in Supabase user has a Business row (created on first login).
+ */
+async function ensureSupabaseBusiness(): Promise<Business | null> {
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data: existing } = await supabase
+    .from("businesses")
+    .select("*")
+    .eq("owner_id", user.id)
+    .maybeSingle();
+
+  if (existing) return existing as Business;
+
+  const { data: created, error } = await supabase
+    .from("businesses")
+    .insert({ owner_id: user.id })
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  return created as Business;
+}
+
+export async function getDashboardData(): Promise<{
+  mode: "supabase" | "demo";
+  authenticated: boolean;
+  business: Business | null;
+  totalOwedKobo: number;
+  owingCount: number;
+  recentSales: SaleWithSummary[];
+}> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    const demo = await demoStore.getDashboardData(ownerId);
+    return { mode: "demo", authenticated: true, ...demo };
+  }
+
+  const business = await ensureSupabaseBusiness();
+  if (!business) {
+    return {
+      mode: "supabase",
+      authenticated: false,
+      business: null,
+      totalOwedKobo: 0,
+      owingCount: 0,
+      recentSales: [],
+    };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data: salesRows } = await supabase
+    .from("sales_with_balance")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  const sales = (salesRows ?? []) as SaleWithSummary[];
+  const open = sales.filter((s) => s.status_flag === "active" && s.balance_kobo > 0);
+  const totalOwedKobo = open.reduce((sum, s) => sum + Number(s.balance_kobo), 0);
+
+  return {
+    mode: "supabase",
+    authenticated: true,
+    business,
+    totalOwedKobo,
+    owingCount: open.length,
+    recentSales: sales.slice(0, 8),
+  };
+}
+
+export async function updateBusinessName(
+  name: string
+): Promise<ActionResult<Business>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.updateBusinessName(name, ownerId);
+  }
+
+  const business = await ensureSupabaseBusiness();
+  if (!business) {
+    return { ok: false, error: "Please sign in first.", code: "NOT_FOUND" };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("businesses")
+    .update({ name: name.trim() || null })
+    .eq("id", business.id)
+    .select("*")
+    .single();
+
+  if (error || !data) {
+    return { ok: false, error: error?.message ?? "Could not update business name." };
+  }
+
+  return { ok: true, data: data as Business };
+}
+
+export async function listOwing(sort: "biggest" | "oldest" = "biggest"): Promise<SaleWithSummary[]> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.listOwing(sort, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const query = supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("status_flag", "active")
+    .gt("balance_kobo", 0);
+
+  const { data } =
+    sort === "oldest"
+      ? await query.order("sale_date", { ascending: true })
+      : await query.order("balance_kobo", { ascending: false });
+
+  return (data ?? []) as SaleWithSummary[];
+}
+
+export async function searchCustomers(query: string, limit = 8): Promise<CustomerWithSummary[]> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.searchCustomers(query, limit, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  let req = supabase
+    .from("customers_with_summary")
+    .select("*")
+    .eq("archived", false)
+    .order("last_activity_at", { ascending: false })
+    .limit(limit);
+
+  const trimmed = query.trim();
+  if (trimmed) {
+    req = req.or(`name.ilike.%${trimmed}%,phone.ilike.%${trimmed}%`);
+  }
+
+  const { data } = await req;
+  return (data ?? []) as CustomerWithSummary[];
+}
+
+export async function getRecentItemSuggestions(
+  limit = 6
+): Promise<Array<{ description: string; total_kobo: number }>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.getRecentItemSuggestions(limit, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase
+    .from("sales")
+    .select("description, total_kobo")
+    .order("created_at", { ascending: false })
+    .limit(20);
+
+  const seen = new Set<string>();
+  const results: Array<{ description: string; total_kobo: number }> = [];
+  for (const row of data ?? []) {
+    const key = String(row.description).trim().toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push({
+        description: String(row.description),
+        total_kobo: Number(row.total_kobo),
+      });
+    }
+    if (results.length >= limit) break;
+  }
+  return results;
+}
+
+export async function getSaleDetail(saleId: string): Promise<SaleDetail | null> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.getSaleDetail(saleId, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data: sale } = await supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("id", saleId)
+    .maybeSingle();
+
+  if (!sale) return null;
+
+  const { data: payments } = await supabase
+    .from("payments")
+    .select("*")
+    .eq("sale_id", saleId)
+    .order("paid_on", { ascending: false });
+
+  const paymentIds = (payments ?? []).map((p) => p.id as string);
+  const { data: saleHistory } = await supabase
+    .from("change_history")
+    .select("*")
+    .eq("table_name", "sales")
+    .eq("record_id", saleId);
+
+  const { data: paymentHistory } =
+    paymentIds.length > 0
+      ? await supabase
+          .from("change_history")
+          .select("*")
+          .eq("table_name", "payments")
+          .in("record_id", paymentIds)
+      : { data: [] };
+
+  const history = [...(saleHistory ?? []), ...(paymentHistory ?? [])].sort((a, b) =>
+    String(b.changed_at).localeCompare(String(a.changed_at))
+  ) as ChangeHistoryEntry[];
+
+  return {
+    ...(sale as SaleWithSummary),
+    payments: (payments ?? []) as Payment[],
+    history,
+  };
+}
+
+export async function findSaleByRequestId(
+  clientRequestId: string
+): Promise<SaleWithSummary | null> {
+  if (!clientRequestId.trim()) return null;
+
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.findSaleByRequestId(clientRequestId, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("client_request_id", clientRequestId)
+    .maybeSingle();
+
+  return (data as SaleWithSummary | null) ?? null;
+}
+
+export async function findPaymentByRequestId(
+  saleId: string,
+  clientRequestId: string
+): Promise<SaleWithSummary | null> {
+  if (!saleId.trim() || !clientRequestId.trim()) return null;
+
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.findPaymentByRequestId(saleId, clientRequestId, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data: payment } = await supabase
+    .from("payments")
+    .select("id")
+    .eq("sale_id", saleId)
+    .eq("client_request_id", clientRequestId)
+    .maybeSingle();
+
+  if (!payment) return null;
+
+  const { data: sale } = await supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("id", saleId)
+    .maybeSingle();
+
+  return (sale as SaleWithSummary | null) ?? null;
+}
+
+export async function getCustomerDetail(customerId: string): Promise<CustomerDetail | null> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.getCustomerDetail(customerId, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data: customer } = await supabase
+    .from("customers_with_summary")
+    .select("*")
+    .eq("id", customerId)
+    .maybeSingle();
+
+  if (!customer) return null;
+
+  const { data: sales } = await supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("customer_id", customerId)
+    .order("sale_date", { ascending: false });
+
+  const saleIds = (sales ?? []).map((s) => s.id as string);
+  const { data: payments } =
+    saleIds.length > 0
+      ? await supabase
+          .from("payments")
+          .select("*")
+          .in("sale_id", saleIds)
+          .order("paid_on", { ascending: false })
+      : { data: [] };
+
+  return {
+    customer: customer as CustomerWithSummary,
+    sales: (sales ?? []) as SaleWithSummary[],
+    payments: (payments ?? []) as Payment[],
+  };
+}
+
+export async function createSale(
+  input: CreateSaleInput
+): Promise<ActionResult<SaleWithSummary>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.createSale(input, ownerId);
+  }
+
+  const validationError = validateCreateSaleInput(input);
+  if (validationError) {
+    return { ok: false, error: validationError, code: "VALIDATION_ERROR" };
+  }
+
+  const supabase = await createSupabaseServerClient();
+
+  if (!input.confirmDuplicate) {
+    let dupQuery = supabase
+      .from("sales_with_balance")
+      .select("id")
+      .eq("total_kobo", input.totalKobo)
+      .eq("sale_date", input.saleDate)
+      .eq("status_flag", "active")
+      .limit(1);
+
+    if (input.customerId) {
+      dupQuery = dupQuery.eq("customer_id", input.customerId);
+    } else {
+      const targetName = input.customerName?.trim() || "Walk-in customer";
+      dupQuery = dupQuery.ilike("customer_name", targetName);
+    }
+
+    const { data: dup } = await dupQuery;
+    if (dup && dup.length > 0) {
+      return {
+        ok: false,
+        error: "This looks like a sale you already recorded. Save anyway?",
+        code: "DUPLICATE_WARNING",
+      };
+    }
+  }
+
+  // T6: soft limits are checked per business before any write happens.
+  const business = await ensureSupabaseBusiness();
+  if (!business) {
+    return { ok: false, error: "Please sign in first.", code: "NOT_FOUND" };
+  }
+  const limits = getPilotLimits();
+
+  if (limits.maxSalesPerMonth !== null) {
+    const { start, endExclusive } = getLagosMonthRange(input.saleDate);
+    const { count: salesCount } = await supabase
+      .from("sales")
+      .select("id", { count: "exact", head: true })
+      .eq("business_id", business.id)
+      .gte("sale_date", start)
+      .lt("sale_date", endExclusive);
+
+    if ((salesCount ?? 0) >= limits.maxSalesPerMonth) {
+      return {
+        ok: false,
+        error: salesThisMonthMessage(limits.maxSalesPerMonth),
+        code: "LIMIT_REACHED",
+      };
+    }
+  }
+
+  if (!input.customerId && limits.maxCustomers !== null) {
+    const targetName = input.customerName?.trim() || "Walk-in customer";
+    const { data: matchingCustomers } = await supabase
+      .from("customers")
+      .select("id")
+      .eq("business_id", business.id)
+      .ilike("name", targetName)
+      .limit(1);
+
+    if (!matchingCustomers || matchingCustomers.length === 0) {
+      const { count: customerCount } = await supabase
+        .from("customers")
+        .select("id", { count: "exact", head: true })
+        .eq("business_id", business.id)
+        .eq("archived", false);
+
+      if ((customerCount ?? 0) >= limits.maxCustomers) {
+        return {
+          ok: false,
+          error: customersLimitMessage(limits.maxCustomers),
+          code: "LIMIT_REACHED",
+        };
+      }
+    }
+  }
+
+  const { data: saleId, error } = await supabase.rpc("create_sale_atomic", {
+    p_customer_id: input.customerId ?? null,
+    p_customer_name: input.customerName ?? null,
+    p_customer_phone: input.customerPhone ?? null,
+    p_description: input.description,
+    p_total_kobo: input.totalKobo,
+    p_sale_date: input.saleDate,
+    p_due_date: input.dueDate ?? null,
+    p_note: input.note ?? null,
+    p_first_payment_kobo: input.firstPaymentKobo ?? 0,
+    p_first_payment_method: input.firstPaymentMethod ?? "transfer",
+    p_client_request_id: input.clientRequestId,
+  });
+
+  if (error || !saleId) {
+    return {
+      ok: false,
+      error: error?.message ?? "Not saved yet. Try again.",
+      code: "VALIDATION_ERROR",
+    };
+  }
+
+  const { data: sale } = await supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("id", saleId)
+    .single();
+
+  return { ok: true, data: sale as SaleWithSummary };
+}
+
+export async function addPayment(
+  input: AddPaymentInput
+): Promise<ActionResult<SaleWithSummary>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.addPayment(input, ownerId);
+  }
+
+  const detail = await getSaleDetail(input.saleId);
+  if (!detail) {
+    return { ok: false, error: "Sale not found.", code: "NOT_FOUND" };
+  }
+
+  const existing = detail.payments.find(
+    (p) => p.client_request_id === input.clientRequestId
+  );
+  if (existing) {
+    return { ok: true, data: detail };
+  }
+
+  const error = validateAddPaymentInput(detail, detail.payments, input);
+  if (error) {
+    return { ok: false, error, code: "VALIDATION_ERROR" };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { error: insertError } = await supabase.from("payments").insert({
+    business_id: detail.business_id,
+    sale_id: detail.id,
+    amount_kobo: input.amountKobo,
+    paid_on: input.paidOn,
+    method: input.method,
+    kind: input.kind ?? "payment",
+    note: input.note ?? null,
+    client_request_id: input.clientRequestId,
+  });
+
+  if (insertError) {
+    return { ok: false, error: insertError.message, code: "VALIDATION_ERROR" };
+  }
+
+  const updated = await getSaleDetail(input.saleId);
+  return { ok: true, data: updated! };
+}
+
+export async function correctSale(
+  input: CorrectSaleInput
+): Promise<ActionResult<SaleWithSummary>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.correctSale(input, ownerId);
+  }
+
+  const detail = await getSaleDetail(input.saleId);
+  if (!detail) {
+    return { ok: false, error: "Sale not found.", code: "NOT_FOUND" };
+  }
+
+  const error = validateCorrectSaleInput(detail.payments, input);
+  if (error) {
+    return { ok: false, error, code: "VALIDATION_ERROR" };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { error: updateError } = await supabase
+    .from("sales")
+    .update({
+      description: input.description.trim(),
+      total_kobo: input.totalKobo,
+      sale_date: input.saleDate,
+      due_date: input.dueDate || null,
+      note: input.note?.trim() || null,
+    })
+    .eq("id", input.saleId);
+
+  if (updateError) {
+    return { ok: false, error: updateError.message, code: "VALIDATION_ERROR" };
+  }
+
+  const updated = await getSaleDetail(input.saleId);
+  return { ok: true, data: updated! };
+}
+
+export async function reversePayment(
+  paymentId: string
+): Promise<ActionResult<SaleWithSummary>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.reversePayment(paymentId, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data: payment } = await supabase
+    .from("payments")
+    .select("*")
+    .eq("id", paymentId)
+    .maybeSingle();
+
+  if (!payment) {
+    return { ok: false, error: "Payment not found.", code: "NOT_FOUND" };
+  }
+  if (payment.reversed) {
+    return {
+      ok: false,
+      error: "This payment has already been reversed.",
+      code: "CONFLICT",
+    };
+  }
+
+  const { error } = await supabase
+    .from("payments")
+    .update({ reversed: true })
+    .eq("id", paymentId);
+
+  if (error) {
+    return { ok: false, error: error.message, code: "VALIDATION_ERROR" };
+  }
+
+  const updated = await getSaleDetail(payment.sale_id as string);
+  return { ok: true, data: updated! };
+}
+
+export async function cancelSale(
+  inputOrSaleId: string | CancelSaleInput
+): Promise<ActionResult<SaleWithSummary>> {
+  const input: CancelSaleInput =
+    typeof inputOrSaleId === "string"
+      ? { saleId: inputOrSaleId }
+      : inputOrSaleId;
+
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.cancelSale(input, ownerId);
+  }
+
+  const detail = await getSaleDetail(input.saleId);
+  if (!detail) {
+    return { ok: false, error: "Sale not found.", code: "NOT_FOUND" };
+  }
+
+  if (input.refundAmountKobo && input.refundAmountKobo > 0) {
+    const refundRes = await addPayment({
+      saleId: input.saleId,
+      amountKobo: input.refundAmountKobo,
+      paidOn: input.refundDate ?? getLagosTodayISO(),
+      method: input.refundMethod ?? "transfer",
+      kind: "refund",
+      note: input.refundNote?.trim() || "Refund on cancelled sale",
+      clientRequestId:
+        input.refundClientRequestId?.trim() || `${input.saleId}:cancel-refund`,
+    });
+    if (!refundRes.ok) {
+      return refundRes;
+    }
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase
+    .from("sales")
+    .update({ status_flag: "cancelled" })
+    .eq("id", input.saleId);
+
+  if (error) {
+    return { ok: false, error: error.message, code: "VALIDATION_ERROR" };
+  }
+
+  const updated = await getSaleDetail(input.saleId);
+  return { ok: true, data: updated! };
+}

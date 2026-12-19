@@ -1,0 +1,166 @@
+"use server";
+
+import { cookies } from "next/headers";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import {
+  DEMO_OWNER_COOKIE,
+  addPayment,
+  cancelSale,
+  correctSale,
+  createSale,
+  findPaymentByRequestId,
+  findSaleByRequestId,
+  reversePayment,
+  searchCustomers,
+  updateBusinessName,
+} from "@/lib/data/repository";
+import { DEFAULT_DEMO_OWNER_ID } from "@/lib/data/demo-store";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import type {
+  ActionResult,
+  AddPaymentInput,
+  Business,
+  CancelSaleInput,
+  CorrectSaleInput,
+  CreateSaleInput,
+  CustomerWithSummary,
+  SaleWithSummary,
+} from "@/lib/types";
+
+export async function searchCustomersAction(
+  query: string
+): Promise<CustomerWithSummary[]> {
+  return searchCustomers(query, 8);
+}
+
+export async function createSaleAction(
+  input: CreateSaleInput
+): Promise<ActionResult<SaleWithSummary>> {
+  const result = await createSale(input);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/owing");
+    revalidatePath("/customers");
+    revalidatePath(`/customers/${result.data.customer_id}`);
+  }
+  return result;
+}
+
+export async function addPaymentAction(
+  input: AddPaymentInput
+): Promise<ActionResult<SaleWithSummary>> {
+  const result = await addPayment(input);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/owing");
+    revalidatePath("/customers");
+    revalidatePath(`/sales/${input.saleId}`);
+    revalidatePath(`/customers/${result.data.customer_id}`);
+  }
+  return result;
+}
+
+export async function correctSaleAction(
+  input: CorrectSaleInput
+): Promise<ActionResult<SaleWithSummary>> {
+  const result = await correctSale(input);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/owing");
+    revalidatePath("/customers");
+    revalidatePath(`/sales/${input.saleId}`);
+    revalidatePath(`/customers/${result.data.customer_id}`);
+  }
+  return result;
+}
+
+export async function reversePaymentAction(
+  paymentId: string,
+  saleId: string
+): Promise<ActionResult<SaleWithSummary>> {
+  const result = await reversePayment(paymentId);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/owing");
+    revalidatePath("/customers");
+    revalidatePath(`/sales/${saleId}`);
+    revalidatePath(`/customers/${result.data.customer_id}`);
+  }
+  return result;
+}
+
+export async function cancelSaleAction(
+  inputOrSaleId: string | CancelSaleInput
+): Promise<ActionResult<SaleWithSummary>> {
+  const saleId =
+    typeof inputOrSaleId === "string" ? inputOrSaleId : inputOrSaleId.saleId;
+  const result = await cancelSale(inputOrSaleId);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/owing");
+    revalidatePath("/customers");
+    revalidatePath(`/sales/${saleId}`);
+    revalidatePath(`/customers/${result.data.customer_id}`);
+  }
+  return result;
+}
+
+export async function updateBusinessNameAction(
+  name: string
+): Promise<ActionResult<Business>> {
+  const result = await updateBusinessName(name);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/help");
+  }
+  return result;
+}
+
+export async function switchDemoOwnerAction(ownerKey: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    return;
+  }
+
+  const cookieStore = await cookies();
+  const normalized =
+    ownerKey.trim() === "" || ownerKey.trim() === DEFAULT_DEMO_OWNER_ID
+      ? DEFAULT_DEMO_OWNER_ID
+      : `demo-${ownerKey.trim().toLowerCase().replace(/[^a-z0-9+]/g, "_")}`;
+
+  cookieStore.set(DEMO_OWNER_COOKIE, normalized, {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+  });
+
+  revalidatePath("/");
+  revalidatePath("/owing");
+  revalidatePath("/customers");
+  redirect("/");
+}
+
+export async function findSaleByRequestIdAction(
+  clientRequestId: string
+): Promise<SaleWithSummary | null> {
+  return findSaleByRequestId(clientRequestId);
+}
+
+export async function findPaymentByRequestIdAction(
+  saleId: string,
+  clientRequestId: string
+): Promise<SaleWithSummary | null> {
+  return findPaymentByRequestId(saleId, clientRequestId);
+}
+
+export async function signOutAction(): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    await supabase.auth.signOut();
+  } else {
+    const cookieStore = await cookies();
+    cookieStore.delete(DEMO_OWNER_COOKIE);
+  }
+  redirect("/sign-in");
+}
