@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowLeft, CheckCircle2, Plus, Trash2 } from "lucide-react";
 import {
   createSaleAction,
@@ -21,6 +22,10 @@ interface RecordSaleFormProps {
   initialCustomers: CustomerWithSummary[];
   itemSuggestions: Array<{ description: string; total_kobo: number }>;
   preselectedCustomer?: CustomerWithSummary | null;
+  /** Used when the form is shown inside the quick-entry sheet. */
+  autoFocusFirstField?: boolean;
+  onSaved?: (sale: SaleWithSummary) => void;
+  onClose?: () => void;
 }
 
 function toggleClass(active: boolean): string {
@@ -41,7 +46,11 @@ export function RecordSaleForm({
   initialCustomers,
   itemSuggestions,
   preselectedCustomer = null,
+  autoFocusFirstField = false,
+  onSaved,
+  onClose,
 }: RecordSaleFormProps) {
+  const router = useRouter();
   const [clientRequestId, setClientRequestId] = useState<string>(() =>
     crypto.randomUUID()
   );
@@ -205,12 +214,14 @@ export function RecordSaleForm({
 
       setSavedSale(result.data);
       setStep("saved");
+      onSaved?.(result.data);
     } catch {
       try {
         const recovered = await findSaleByRequestIdAction(clientRequestId);
         if (recovered) {
           setSavedSale(recovered);
           setStep("saved");
+          onSaved?.(recovered);
           return;
         }
       } catch {
@@ -309,18 +320,42 @@ export function RecordSaleForm({
             Record another sale
           </button>
           <div className="grid grid-cols-2 gap-2.5">
-            <Link
-              href={`/sales/${savedSale.id}`}
-              className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
-            >
-              View sale
-            </Link>
-            <Link
-              href="/"
-              className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
-            >
-              Back to Home
-            </Link>
+            {onClose ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    router.push(`/sales/${savedSale.id}`);
+                  }}
+                  className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+                >
+                  View sale
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white transition hover:bg-forest-dark"
+                >
+                  Done
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  href={`/sales/${savedSale.id}`}
+                  className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+                >
+                  View sale
+                </Link>
+                <Link
+                  href="/"
+                  className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+                >
+                  Back to Home
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -467,6 +502,7 @@ export function RecordSaleForm({
         <input
           id="customer-input"
           type="text"
+          autoFocus={autoFocusFirstField}
           value={customerQuery}
           onChange={(event) => {
             setCustomerQuery(event.target.value);

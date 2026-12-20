@@ -11,6 +11,8 @@ import {
   createSale,
   findPaymentByRequestId,
   findSaleByRequestId,
+  getCustomerDetail,
+  getRecentItemSuggestions,
   reversePayment,
   searchCustomers,
   updateBusinessName,
@@ -33,6 +35,25 @@ export async function searchCustomersAction(
   query: string
 ): Promise<CustomerWithSummary[]> {
   return searchCustomers(query, 8);
+}
+
+/** Bootstrap data for the in-app Record-a-sale sheet. */
+export async function getSaleFormBootstrapAction(customerId?: string): Promise<{
+  customers: CustomerWithSummary[];
+  itemSuggestions: Array<{ description: string; total_kobo: number }>;
+  preselectedCustomer: CustomerWithSummary | null;
+}> {
+  const [customers, itemSuggestions, detail] = await Promise.all([
+    searchCustomers("", 8),
+    getRecentItemSuggestions(6),
+    customerId ? getCustomerDetail(customerId) : Promise.resolve(null),
+  ]);
+
+  return {
+    customers,
+    itemSuggestions,
+    preselectedCustomer: detail?.customer ?? null,
+  };
 }
 
 export async function createSaleAction(

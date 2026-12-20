@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { RekoraLogo } from "@/components/rekora-logo";
 import { SignInForm } from "@/components/sign-in-form";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -29,6 +30,14 @@ export default async function SignInPage({
           supabaseConfigured={configured}
           initialError={params.error}
         />
+
+        <p className="text-center text-[11px] leading-relaxed text-muted">
+          We only store the records you enter. Read our{" "}
+          <Link href="/privacy" className="font-semibold text-forest hover:underline">
+            privacy &amp; data note
+          </Link>
+          .
+        </p>
       </div>
     </div>
   );

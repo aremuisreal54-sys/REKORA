@@ -9,14 +9,16 @@ import {
   PlusCircle,
   Users,
 } from "lucide-react";
+import { AppLockGate } from "./app-lock";
 import { NetworkStatusBanner } from "./network-status-banner";
+import { RecordSaleButton } from "./record-sale-button";
 import { RekoraLogo } from "./rekora-logo";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Home", icon: Home },
-  { href: "/sales/new", label: "Record", icon: PlusCircle },
-  { href: "/owing", label: "Owing", icon: Clock },
-  { href: "/customers", label: "Customers", icon: Users },
+  { href: "/", label: "Home", icon: Home, modal: false },
+  { href: "/sales/new", label: "Record", icon: PlusCircle, modal: true },
+  { href: "/owing", label: "Owing", icon: Clock, modal: false },
+  { href: "/customers", label: "Customers", icon: Users, modal: false },
 ];
 
 export function AppShell({
@@ -31,7 +33,8 @@ export function AppShell({
   const pathname = usePathname();
 
   return (
-    <div className="min-h-screen bg-[#f8fbf9] pb-24">
+    <AppLockGate>
+      <div className="min-h-screen bg-[#f8fbf9] pb-24">
       <header className="sticky top-0 z-20 border-b border-border bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-3">
@@ -74,27 +77,35 @@ export function AppShell({
                 ? pathname === "/"
                 : pathname.startsWith(item.href);
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex flex-col items-center justify-center gap-1 py-2.5 text-xs font-medium transition ${
-                  active
-                    ? "text-forest font-semibold"
-                    : "text-muted hover:text-charcoal"
-                }`}
-              >
+            const navClass = `flex flex-col items-center justify-center gap-1 py-2.5 text-xs font-medium transition ${
+              active
+                ? "text-forest font-semibold"
+                : "text-muted hover:text-charcoal"
+            }`;
+            const navContent = (
+              <>
                 <Icon
                   className={`h-5 w-5 ${
                     item.href === "/sales/new" && !active ? "text-forest" : ""
                   }`}
                 />
                 <span>{item.label}</span>
+              </>
+            );
+
+            return item.modal ? (
+              <RecordSaleButton key={item.href} className={navClass}>
+                {navContent}
+              </RecordSaleButton>
+            ) : (
+              <Link key={item.href} href={item.href} className={navClass}>
+                {navContent}
               </Link>
             );
           })}
         </div>
       </nav>
-    </div>
+      </div>
+    </AppLockGate>
   );
 }

@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
+import { SaleModalProvider } from "@/components/sale-modal-provider";
 import { SwRegister } from "@/components/sw-register";
+import { Telemetry } from "@/components/telemetry";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -26,8 +28,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen antialiased selection:bg-mint selection:text-charcoal">
+        <Telemetry />
         <SwRegister />
-        {children}
+        <SaleModalProvider>{children}</SaleModalProvider>
       </body>
     </html>
   );

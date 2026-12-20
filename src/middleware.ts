@@ -7,6 +7,7 @@ const PUBLIC_PATHS = [
   "/auth",
   "/api",
   "/help",
+  "/privacy",
   "/offline",
   "/sw.js",
   "/manifest.webmanifest",

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { switchDemoOwnerAction } from "@/app/actions";
+import { reportError } from "@/lib/monitoring";
 import {
   formatNigerianPhoneForDisplay,
   normalizeNigerianPhone,
@@ -19,7 +20,7 @@ function friendlyAuthError(message: string): string {
   if (lower.includes("expired") || lower.includes("invalid")) {
     return "That code didn't match or has expired. Please check it or request a new one.";
   }
-  return message;
+  return "That didn't work. Please check what you entered and try again.";
 }
 
 export function SignInForm({
@@ -204,6 +205,10 @@ export function SignInForm({
             });
 
       if (authError) {
+        reportError(new Error(authError.message), {
+          source: "sign-in-otp",
+          channel: targetChannel,
+        });
         setError(friendlyAuthError(authError.message));
       } else {
         setNormalizedTarget(target);
@@ -215,7 +220,8 @@ export function SignInForm({
             : `We sent a 6-digit code to ${target}.`
         );
       }
-    } catch {
+    } catch (err) {
+      reportError(err, { source: "sign-in-otp-exception", channel: targetChannel });
       setError("Could not send code right now. Please try again.");
     } finally {
       setLoading(false);
@@ -254,12 +260,14 @@ export function SignInForm({
             });
 
       if (verifyError) {
+        reportError(new Error(verifyError.message), { source: "sign-in-verify" });
         setError(friendlyAuthError(verifyError.message));
       } else {
         router.push("/");
         router.refresh();
       }
-    } catch {
+    } catch (err) {
+      reportError(err, { source: "sign-in-verify-exception" });
       setError("Could not verify that code. Please try again.");
     } finally {
       setLoading(false);

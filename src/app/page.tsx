@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { ArrowRight, Plus, Users, Clock } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { BusinessNamePrompt } from "@/components/business-name-prompt";
+import { RecordSaleButton } from "@/components/record-sale-button";
 import { StatusBadge } from "@/components/status-badge";
 import { getDashboardData } from "@/lib/data/repository";
 import { formatCalendarDate } from "@/lib/dates";
@@ -42,13 +43,10 @@ export default async function HomePage() {
           </p>
 
           <div className="mt-4 flex flex-wrap gap-2.5">
-            <Link
-              href="/sales/new"
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-bold text-forest shadow-xs transition hover:bg-mint-soft active:scale-[0.99]"
-            >
+            <RecordSaleButton className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-bold text-forest shadow-xs transition hover:bg-mint-soft active:scale-[0.99]">
               <Plus className="h-4 w-4 stroke-[2.5]" />
               <span>Record a sale</span>
-            </Link>
+            </RecordSaleButton>
             <Link
               href="/owing"
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/25 bg-forest-dark/40 px-4 py-3 text-sm font-semibold text-white transition hover:bg-forest-dark/70"
@@ -98,12 +96,9 @@ export default async function HomePage() {
             <h2 className="font-heading text-base font-bold text-charcoal">
               Recent sales
             </h2>
-            <Link
-              href="/sales/new"
-              className="text-xs font-semibold text-forest hover:underline"
-            >
+            <RecordSaleButton className="text-xs font-semibold text-forest hover:underline">
               + New sale
-            </Link>
+            </RecordSaleButton>
           </div>
 
           {dashboard.recentSales.length === 0 ? (

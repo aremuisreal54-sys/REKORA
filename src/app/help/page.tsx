@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { Mail, MessageCircle, ShieldCheck } from "lucide-react";
+import { ArrowRight, Mail, MessageCircle, ShieldCheck } from "lucide-react";
+import { AppLockSettings } from "@/components/app-lock";
 import { AppShell } from "@/components/app-shell";
 import { BusinessNamePrompt } from "@/components/business-name-prompt";
 import { signOutAction } from "@/app/actions";
@@ -82,6 +83,26 @@ export default async function HelpPage() {
               If your network blinks while saving, REKORA prevents the same sale or payment from being recorded twice.
             </li>
           </ul>
+        </section>
+
+        <AppLockSettings />
+
+        <section className="space-y-3 rounded-2xl border border-border bg-white p-5">
+          <h2 className="font-heading text-base font-bold text-charcoal">
+            Your data &amp; privacy
+          </h2>
+          <p className="text-sm leading-relaxed text-muted">
+            Only you can see your business&apos;s records. We keep routine
+            backups so a confirmed sale is never lost, and we don&apos;t use
+            your customers&apos; details for anything else.
+          </p>
+          <Link
+            href="/privacy"
+            className="inline-flex items-center gap-1 text-sm font-semibold text-forest hover:underline"
+          >
+            Read the privacy &amp; data note
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
         </section>
 
         <div className="flex items-center justify-between pt-1">

@@ -1,14 +1,21 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { RekoraLogo } from "@/components/rekora-logo";
+import { reportError } from "@/lib/monitoring";
 
 export default function AppError({
+  error,
   reset,
 }: {
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    reportError(error, { source: "error-boundary" });
+  }, [error]);
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#f8fbf9] px-4 py-10 text-center">
       <div className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-white p-6 shadow-xs">
@@ -34,6 +41,12 @@ export default function AppError({
             className="w-full rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
           >
             Back to Home
+          </Link>
+          <Link
+            href="/help"
+            className="text-xs font-semibold text-forest hover:underline"
+          >
+            Still stuck? Contact support
           </Link>
         </div>
       </div>
