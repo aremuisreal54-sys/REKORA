@@ -48,6 +48,31 @@ async function getDemoOwnerId(): Promise<string> {
 }
 
 /**
+ * Supabase errors must never be swallowed: a failed read must throw so the
+ * error page renders — it must never show up as ₦0, an empty list, a
+ * "not found", or a skipped guard (AGENTS.md rule 2).
+ */
+function unwrapOrThrow<T>(
+  result: { data: T | null; error: { message: string } | null },
+  what: string
+): T | null {
+  if (result.error) {
+    throw new Error(`${what} failed: ${result.error.message}`);
+  }
+  return result.data;
+}
+
+/** Same contract for count/head queries where the value rides on `count`. */
+function assertNoError(
+  result: { error: { message: string } | null },
+  what: string
+): void {
+  if (result.error) {
+    throw new Error(`${what} failed: ${result.error.message}`);
+  }
+}
+
+/**
  * Ensures the signed-in Supabase user has a Business row (created on first login).
  */
 async function ensureSupabaseBusiness(): Promise<Business | null> {
@@ -57,13 +82,16 @@ async function ensureSupabaseBusiness(): Promise<Business | null> {
   } = await supabase.auth.getUser();
   if (!user) return null;
 
-  const { data: existing } = await supabase
-    .from("businesses")
-    .select("*")
-    .eq("owner_id", user.id)
-    .maybeSingle();
+  const existing = unwrapOrThrow(
+    await supabase
+      .from("businesses")
+      .select("*")
+      .eq("owner_id", user.id)
+      .maybeSingle(),
+    "Load business"
+  ) as Business | null;
 
-  if (existing) return existing as Business;
+  if (existing) return existing;
 
   const { data: created, error } = await supabase
     .from("businesses")
@@ -104,23 +132,26 @@ export async function getDashboardData(): Promise<{
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: salesRows } = await supabase
-    .from("sales_with_balance")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(50);
+  const sales = unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(50),
+    "Load recent sales"
+  ) as SaleWithSummary[];
 
   // "Still to collect" must cover every open sale in the database, not
   // just the latest page. The 50-row cap above is only for the
   // recent-sales list.
-  const { data: owedRows } = await supabase
-    .from("sales_with_balance")
-    .select("balance_kobo")
-    .eq("status_flag", "active")
-    .gt("balance_kobo", 0);
-
-  const sales = (salesRows ?? []) as SaleWithSummary[];
-  const owed = (owedRows ?? []) as Array<{ balance_kobo: number | string }>;
+  const owed = unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("balance_kobo")
+      .eq("status_flag", "active")
+      .gt("balance_kobo", 0),
+    "Load open sales"
+  ) as Array<{ balance_kobo: number | string }>;
   const totalOwedKobo = owed.reduce((sum, s) => sum + Number(s.balance_kobo), 0);
 
   return {
@@ -174,12 +205,12 @@ export async function listOwing(sort: "biggest" | "oldest" = "biggest"): Promise
     .eq("status_flag", "active")
     .gt("balance_kobo", 0);
 
-  const { data } =
+  const result =
     sort === "oldest"
       ? await query.order("sale_date", { ascending: true })
       : await query.order("balance_kobo", { ascending: false });
 
-  return (data ?? []) as SaleWithSummary[];
+  return (unwrapOrThrow(result, "Load owing sales") ?? []) as SaleWithSummary[];
 }
 
 export async function searchCustomers(query: string, limit = 8): Promise<CustomerWithSummary[]> {
@@ -201,7 +232,7 @@ export async function searchCustomers(query: string, limit = 8): Promise<Custome
     req = req.or(`name.ilike.%${trimmed}%,phone.ilike.%${trimmed}%`);
   }
 
-  const { data } = await req;
+  const data = unwrapOrThrow(await req, "Search customers");
   return (data ?? []) as CustomerWithSummary[];
 }
 
@@ -214,11 +245,14 @@ export async function getRecentItemSuggestions(
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data } = await supabase
-    .from("sales")
-    .select("description, total_kobo")
-    .order("created_at", { ascending: false })
-    .limit(20);
+  const data = unwrapOrThrow(
+    await supabase
+      .from("sales")
+      .select("description, total_kobo")
+      .order("created_at", { ascending: false })
+      .limit(20),
+    "Load recent items"
+  );
 
   const seen = new Set<string>();
   const results: Array<{ description: string; total_kobo: number }> = [];
@@ -243,43 +277,55 @@ export async function getSaleDetail(saleId: string): Promise<SaleDetail | null> 
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: sale } = await supabase
-    .from("sales_with_balance")
-    .select("*")
-    .eq("id", saleId)
-    .maybeSingle();
+  const sale = unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("*")
+      .eq("id", saleId)
+      .maybeSingle(),
+    "Load sale"
+  ) as SaleWithSummary | null;
 
   if (!sale) return null;
 
-  const { data: payments } = await supabase
-    .from("payments")
-    .select("*")
-    .eq("sale_id", saleId)
-    .order("paid_on", { ascending: false });
+  const payments = (unwrapOrThrow(
+    await supabase
+      .from("payments")
+      .select("*")
+      .eq("sale_id", saleId)
+      .order("paid_on", { ascending: false }),
+    "Load payments"
+  ) ?? []) as Payment[];
 
-  const paymentIds = (payments ?? []).map((p) => p.id as string);
-  const { data: saleHistory } = await supabase
-    .from("change_history")
-    .select("*")
-    .eq("table_name", "sales")
-    .eq("record_id", saleId);
+  const paymentIds = payments.map((p) => p.id as string);
+  const saleHistory = (unwrapOrThrow(
+    await supabase
+      .from("change_history")
+      .select("*")
+      .eq("table_name", "sales")
+      .eq("record_id", saleId),
+    "Load sale history"
+  ) ?? []) as ChangeHistoryEntry[];
 
-  const { data: paymentHistory } =
+  const paymentHistory =
     paymentIds.length > 0
-      ? await supabase
-          .from("change_history")
-          .select("*")
-          .eq("table_name", "payments")
-          .in("record_id", paymentIds)
-      : { data: [] };
+      ? ((unwrapOrThrow(
+          await supabase
+            .from("change_history")
+            .select("*")
+            .eq("table_name", "payments")
+            .in("record_id", paymentIds),
+          "Load payment history"
+        ) ?? []) as ChangeHistoryEntry[])
+      : [];
 
-  const history = [...(saleHistory ?? []), ...(paymentHistory ?? [])].sort((a, b) =>
+  const history = [...saleHistory, ...paymentHistory].sort((a, b) =>
     String(b.changed_at).localeCompare(String(a.changed_at))
-  ) as ChangeHistoryEntry[];
+  );
 
   return {
-    ...(sale as SaleWithSummary),
-    payments: (payments ?? []) as Payment[],
+    ...sale,
+    payments,
     history,
   };
 }
@@ -295,13 +341,16 @@ export async function findSaleByRequestId(
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data } = await supabase
-    .from("sales_with_balance")
-    .select("*")
-    .eq("client_request_id", clientRequestId)
-    .maybeSingle();
+  const data = unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("*")
+      .eq("client_request_id", clientRequestId)
+      .maybeSingle(),
+    "Find sale by request id"
+  ) as SaleWithSummary | null;
 
-  return (data as SaleWithSummary | null) ?? null;
+  return data ?? null;
 }
 
 export async function findPaymentByRequestId(
@@ -316,22 +365,28 @@ export async function findPaymentByRequestId(
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: payment } = await supabase
-    .from("payments")
-    .select("id")
-    .eq("sale_id", saleId)
-    .eq("client_request_id", clientRequestId)
-    .maybeSingle();
+  const payment = unwrapOrThrow(
+    await supabase
+      .from("payments")
+      .select("id")
+      .eq("sale_id", saleId)
+      .eq("client_request_id", clientRequestId)
+      .maybeSingle(),
+    "Find payment by request id"
+  );
 
   if (!payment) return null;
 
-  const { data: sale } = await supabase
-    .from("sales_with_balance")
-    .select("*")
-    .eq("id", saleId)
-    .maybeSingle();
+  const sale = unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("*")
+      .eq("id", saleId)
+      .maybeSingle(),
+    "Load sale"
+  ) as SaleWithSummary | null;
 
-  return (sale as SaleWithSummary | null) ?? null;
+  return sale ?? null;
 }
 
 export async function getCustomerDetail(customerId: string): Promise<CustomerDetail | null> {
@@ -341,34 +396,43 @@ export async function getCustomerDetail(customerId: string): Promise<CustomerDet
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: customer } = await supabase
-    .from("customers_with_summary")
-    .select("*")
-    .eq("id", customerId)
-    .maybeSingle();
+  const customer = unwrapOrThrow(
+    await supabase
+      .from("customers_with_summary")
+      .select("*")
+      .eq("id", customerId)
+      .maybeSingle(),
+    "Load customer"
+  ) as CustomerWithSummary | null;
 
   if (!customer) return null;
 
-  const { data: sales } = await supabase
-    .from("sales_with_balance")
-    .select("*")
-    .eq("customer_id", customerId)
-    .order("sale_date", { ascending: false });
+  const sales = (unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("*")
+      .eq("customer_id", customerId)
+      .order("sale_date", { ascending: false }),
+    "Load customer sales"
+  ) ?? []) as SaleWithSummary[];
 
-  const saleIds = (sales ?? []).map((s) => s.id as string);
-  const { data: payments } =
+  const saleIds = sales.map((s) => s.id as string);
+  const payments =
     saleIds.length > 0
-      ? await supabase
-          .from("payments")
-          .select("*")
-          .in("sale_id", saleIds)
-          .order("paid_on", { ascending: false })
-      : { data: [] };
+      ? ((unwrapOrThrow(
+          await supabase
+            .from("payments")
+            .select("*")
+            .in("sale_id", saleIds)
+            .order("paid_on", { ascending: false }),
+          "Load customer payments"
+        ) ?? []) as Payment[])
+      : [];
 
   return {
-    customer: customer as CustomerWithSummary,
-    sales: (sales ?? []) as SaleWithSummary[],
-    payments: (payments ?? []) as Payment[],
+    customer,
+    sales,
+    payments,
   };
 }
 
@@ -403,7 +467,7 @@ export async function createSale(
       dupQuery = dupQuery.ilike("customer_name", targetName);
     }
 
-    const { data: dup } = await dupQuery;
+    const dup = unwrapOrThrow(await dupQuery, "Check for a duplicate sale");
     if (dup && dup.length > 0) {
       return {
         ok: false,
@@ -422,14 +486,16 @@ export async function createSale(
 
   if (limits.maxSalesPerMonth !== null) {
     const { start, endExclusive } = getLagosMonthRange(input.saleDate);
-    const { count: salesCount } = await supabase
+    const salesCountResult = await supabase
       .from("sales")
       .select("id", { count: "exact", head: true })
       .eq("business_id", business.id)
       .gte("sale_date", start)
       .lt("sale_date", endExclusive);
+    assertNoError(salesCountResult, "Count this month's sales");
+    const salesCount = salesCountResult.count ?? 0;
 
-    if ((salesCount ?? 0) >= limits.maxSalesPerMonth) {
+    if (salesCount >= limits.maxSalesPerMonth) {
       return {
         ok: false,
         error: salesThisMonthMessage(limits.maxSalesPerMonth),
@@ -440,21 +506,26 @@ export async function createSale(
 
   if (!input.customerId && limits.maxCustomers !== null) {
     const targetName = input.customerName?.trim() || "Walk-in customer";
-    const { data: matchingCustomers } = await supabase
-      .from("customers")
-      .select("id")
-      .eq("business_id", business.id)
-      .ilike("name", targetName)
-      .limit(1);
+    const matchingCustomers = unwrapOrThrow(
+      await supabase
+        .from("customers")
+        .select("id")
+        .eq("business_id", business.id)
+        .ilike("name", targetName)
+        .limit(1),
+      "Look up matching customers"
+    );
 
     if (!matchingCustomers || matchingCustomers.length === 0) {
-      const { count: customerCount } = await supabase
+      const customerCountResult = await supabase
         .from("customers")
         .select("id", { count: "exact", head: true })
         .eq("business_id", business.id)
         .eq("archived", false);
+      assertNoError(customerCountResult, "Count customers");
+      const customerCount = customerCountResult.count ?? 0;
 
-      if ((customerCount ?? 0) >= limits.maxCustomers) {
+      if (customerCount >= limits.maxCustomers) {
         return {
           ok: false,
           error: customersLimitMessage(limits.maxCustomers),
@@ -486,13 +557,16 @@ export async function createSale(
     };
   }
 
-  const { data: sale } = await supabase
-    .from("sales_with_balance")
-    .select("*")
-    .eq("id", saleId)
-    .single();
+  const sale = unwrapOrThrow(
+    await supabase
+      .from("sales_with_balance")
+      .select("*")
+      .eq("id", saleId)
+      .single(),
+    "Load the saved sale"
+  ) as SaleWithSummary | null;
 
-  return { ok: true, data: sale as SaleWithSummary };
+  return { ok: true, data: sale! };
 }
 
 export async function addPayment(
@@ -587,11 +661,14 @@ export async function reversePayment(
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: payment } = await supabase
-    .from("payments")
-    .select("*")
-    .eq("id", paymentId)
-    .maybeSingle();
+  const payment = unwrapOrThrow(
+    await supabase
+      .from("payments")
+      .select("*")
+      .eq("id", paymentId)
+      .maybeSingle(),
+    "Load payment"
+  ) as { reversed: boolean; sale_id: unknown } | null;
 
   if (!payment) {
     return { ok: false, error: "Payment not found.", code: "NOT_FOUND" };
@@ -686,8 +763,8 @@ export async function getActivityFeed(): Promise<ActivityItem[]> {
   ]);
 
   return buildActivityFeed({
-    sales: (salesRes.data ?? []) as SaleWithSummary[],
-    payments: (paymentsRes.data ?? []) as Payment[],
+    sales: (unwrapOrThrow(salesRes, "Load recent sales") ?? []) as SaleWithSummary[],
+    payments: (unwrapOrThrow(paymentsRes, "Load payments") ?? []) as Payment[],
   });
 }
 
@@ -711,9 +788,9 @@ export async function getBusinessSummary(
   ]);
 
   return summarizeBusiness({
-    sales: (salesRes.data ?? []) as SaleWithSummary[],
-    payments: (paymentsRes.data ?? []) as Payment[],
-    customers: (customersRes.data ?? []) as CustomerWithSummary[],
+    sales: (unwrapOrThrow(salesRes, "Load sales") ?? []) as SaleWithSummary[],
+    payments: (unwrapOrThrow(paymentsRes, "Load payments") ?? []) as Payment[],
+    customers: (unwrapOrThrow(customersRes, "Load customers") ?? []) as CustomerWithSummary[],
     period,
   });
 }
