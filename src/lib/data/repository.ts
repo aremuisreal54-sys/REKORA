@@ -110,16 +110,25 @@ export async function getDashboardData(): Promise<{
     .order("created_at", { ascending: false })
     .limit(50);
 
+  // "Still to collect" must cover every open sale in the database, not
+  // just the latest page. The 50-row cap above is only for the
+  // recent-sales list.
+  const { data: owedRows } = await supabase
+    .from("sales_with_balance")
+    .select("balance_kobo")
+    .eq("status_flag", "active")
+    .gt("balance_kobo", 0);
+
   const sales = (salesRows ?? []) as SaleWithSummary[];
-  const open = sales.filter((s) => s.status_flag === "active" && s.balance_kobo > 0);
-  const totalOwedKobo = open.reduce((sum, s) => sum + Number(s.balance_kobo), 0);
+  const owed = (owedRows ?? []) as Array<{ balance_kobo: number | string }>;
+  const totalOwedKobo = owed.reduce((sum, s) => sum + Number(s.balance_kobo), 0);
 
   return {
     mode: "supabase",
     authenticated: true,
     business,
     totalOwedKobo,
-    owingCount: open.length,
+    owingCount: owed.length,
     recentSales: sales.slice(0, 8),
   };
 }
