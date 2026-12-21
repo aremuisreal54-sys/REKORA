@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isGoogleAiConfigured } from "@/lib/ai/gemini";
+import { isEmailHookConfigured, isResendConfigured } from "@/lib/email/resend";
 import { getConfiguredSmsProvider } from "@/lib/sms/providers";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
@@ -17,6 +18,8 @@ export async function GET() {
       emailFallback: true,
       smsProvider,
       smsHookConfigured,
+      emailProvider: isResendConfigured() ? "resend" : "unconfigured",
+      emailHookConfigured: isEmailHookConfigured(),
     },
     ai: {
       provider: "google-gemini",

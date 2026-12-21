@@ -28,6 +28,9 @@ This is the working checklist for "v1 complete". Product scope follows
   rejection capture, FCP/LCP signals (`src/lib/monitoring.ts`, `Telemetry`).
 - Privacy: `/privacy` page, sign-in notice, Help link,
   `docs/PRIVACY-AND-RETENTION.md`.
+- Email confirmation codes: Supabase Auth Send Email hook → Edge Function →
+  Resend, with signature verification and in-memory rate limits. A Next.js
+  endpoint (`/api/auth/email-hook`) is kept for self-hosted deployments.
 - Performance: `docs/PERFORMANCE-CHECKLIST.md`.
 
 ## Still requires a human decision or action before real vendors
@@ -45,8 +48,11 @@ This is the working checklist for "v1 complete". Product scope follows
    since voice is conditional (T10), whether speaking beats typing.
 6. **Duplicate/payment rules** (T4): confirm whether cancelling a paid sale also
    requires a refund record. Current build keeps payments in history.
-7. **Success metric**: agree the actual pilot success number (PRD §14).
-8. **Name/domain/handles** and brand approval (PRD §15, questions 19–20).
+7. **Resend sender domain**: verify a domain in Resend and set
+   `RESEND_FROM_EMAIL` before onboarding arbitrary email addresses;
+   `onboarding@resend.dev` only sends to the account owner's address.
+8. **Success metric**: agree the actual pilot success number (PRD §14).
+9. **Name/domain/handles** and brand approval (PRD §15, questions 19–20).
 
 Not in v1 by decision: customer reminders, customer messaging, monthly
 summaries, expenses, inventory, bank integration, holding money, staff

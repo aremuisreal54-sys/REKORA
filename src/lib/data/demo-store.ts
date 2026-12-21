@@ -10,6 +10,7 @@ import {
   validateCreateSaleInput,
 } from "@/lib/calculations";
 import { getLagosTodayISO } from "@/lib/dates";
+import { buildActivityFeed, type ActivityItem } from "@/lib/activity";
 import {
   customersLimitMessage,
   getLagosMonthRange,
@@ -17,6 +18,11 @@ import {
   salesThisMonthMessage,
 } from "@/lib/limits";
 import { formatKoboAsNaira } from "@/lib/money";
+import {
+  summarizeBusiness,
+  type BusinessSummary,
+  type SummaryPeriod,
+} from "@/lib/summary";
 import type {
   ActionResult,
   AddPaymentInput,
@@ -507,6 +513,44 @@ export function createDemoStore(dbPath = DEMO_DB_PATH) {
         sales,
         payments,
       };
+    },
+
+    async getActivityFeed(
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<ActivityItem[]> {
+      const db = await readDb(dbPath);
+      const { business, created } = ensureBusinessForOwner(db, ownerId);
+      if (created) await writeDb(db, dbPath);
+
+      const sales = db.sales
+        .filter((s) => s.business_id === business.id)
+        .map((s) => summarizeSale(db, s));
+      const payments = db.payments.filter(
+        (p) => p.business_id === business.id
+      );
+
+      return buildActivityFeed({ sales, payments });
+    },
+
+    async getBusinessSummary(
+      period: SummaryPeriod = "month",
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<BusinessSummary> {
+      const db = await readDb(dbPath);
+      const { business, created } = ensureBusinessForOwner(db, ownerId);
+      if (created) await writeDb(db, dbPath);
+
+      const sales = db.sales
+        .filter((s) => s.business_id === business.id)
+        .map((s) => summarizeSale(db, s));
+      const payments = db.payments.filter(
+        (p) => p.business_id === business.id
+      );
+      const customers = db.customers
+        .filter((c) => c.business_id === business.id && !c.archived)
+        .map((c) => summarizeCustomer(db, c));
+
+      return summarizeBusiness({ sales, payments, customers, period });
     },
 
     async createSale(

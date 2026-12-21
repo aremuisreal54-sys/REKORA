@@ -24,8 +24,16 @@ Open `http://localhost:3000`.
 3. For Nigerian phone-code sign-in (`T2`), set up Supabase **Authentication -> Hooks -> Send SMS** pointing to `https://<your-domain>/api/auth/sms-hook`, then configure in `.env.local`:
    - `SUPABASE_AUTH_HOOK_SECRET`
    - `SMS_PROVIDER=termii` (recommended for Nigeria) + `TERMII_API_KEY` (or `SMS_PROVIDER=africastalking` + `AFRICASTALKING_API_KEY` & `AFRICASTALKING_USERNAME`)
-4. Email OTP fallback works out of the box through Supabase Auth and `/auth/callback`.
-5. Check readiness anytime at `GET /api/health`.
+4. Email confirmation codes are sent through Resend by a Supabase Auth **Send Email** hook:
+   - Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `SEND_EMAIL_HOOK_SECRET` as Supabase secrets (`supabase secrets set ...`).
+   - Deploy `supabase/functions/send-email` with `supabase functions deploy send-email --no-verify-jwt`.
+   - Point Authentication -> Hooks -> Send Email to `https://<project-ref>.supabase.co/functions/v1/send-email` using the same `SEND_EMAIL_HOOK_SECRET`.
+   - `onboarding@resend.dev` only delivers to the Resend account owner's address. Set `RESEND_FROM_EMAIL` to a verified domain before inviting other email addresses.
+   - A fallback Next.js endpoint also exists at `/api/auth/email-hook` for self-hosted deployments.
+5. **Google sign-in (optional):** create a Google Cloud OAuth 2.0 Client ID (Web application) with authorized redirect URI `https://<project-ref>.supabase.co/auth/v1/callback`, then in Supabase **Authentication -> Providers -> Google** enable it and paste the Client ID and Client Secret. `GET /auth/v1/settings` reports whether Google and phone are enabled; the app reads it so the front-page buttons behave correctly.
+6. **Local test number without SMS:** Supabase **Authentication -> Phone** test OTP number `2348000000000` with code `123456` works without any SMS provider (configured until 2027-12-31). Enter `0800 000 0000` on the front page.
+7. The front page (`/`) offers **Sign in**, **Create account** (phone or email code) and **Continue with Google** inline; signed-in owners go straight to their dashboard, and `/sign-in` remains available as a standalone page. `/site` is the longer marketing page.
+8. Check readiness anytime at `GET /api/health`.
 
 ## Recording a sale (quick sheet)
 
@@ -73,5 +81,6 @@ npm run build
 - `src/lib/data/repository.ts` — Unified data layer (Supabase or local preview store)
 - `supabase/migrations/0001_initial_schema.sql` — Tables, views, triggers, atomic RPC, and RLS policies
 - `src/app/` — Next.js App Router pages (`/`, `/sign-in`, `/sales/new`, `/sales/[id]`, `/customers`, `/customers/[id]`, `/owing`, `/help`)
+- `src/app/site/` — Public marketing website (landing page) at `/site`, with its own header/footer in `src/components/site/`; it links straight into the app and is listed as a public path in `src/middleware.ts`
 - `tests/` — Automated unit tests for money, balance, limits, privacy redaction and app-lock helpers
 - `docs/` — MVP readiness, privacy/retention/backups, and real-device performance checklist

@@ -7,6 +7,12 @@ import {
   validateCreateSaleInput,
 } from "@/lib/calculations";
 import { getLagosTodayISO } from "@/lib/dates";
+import { buildActivityFeed, type ActivityItem } from "@/lib/activity";
+import {
+  summarizeBusiness,
+  type BusinessSummary,
+  type SummaryPeriod,
+} from "@/lib/summary";
 import {
   customersLimitMessage,
   getLagosMonthRange,
@@ -648,4 +654,57 @@ export async function cancelSale(
 
   const updated = await getSaleDetail(input.saleId);
   return { ok: true, data: updated! };
+}
+
+export async function getActivityFeed(): Promise<ActivityItem[]> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.getActivityFeed(ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const [salesRes, paymentsRes] = await Promise.all([
+    supabase
+      .from("sales_with_balance")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200),
+    supabase
+      .from("payments")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200),
+  ]);
+
+  return buildActivityFeed({
+    sales: (salesRes.data ?? []) as SaleWithSummary[],
+    payments: (paymentsRes.data ?? []) as Payment[],
+  });
+}
+
+export async function getBusinessSummary(
+  period: SummaryPeriod = "month"
+): Promise<BusinessSummary> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.getBusinessSummary(period, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const [salesRes, paymentsRes, customersRes] = await Promise.all([
+    supabase.from("sales_with_balance").select("*").limit(1000),
+    supabase.from("payments").select("*").limit(1000),
+    supabase
+      .from("customers_with_summary")
+      .select("*")
+      .eq("archived", false)
+      .limit(500),
+  ]);
+
+  return summarizeBusiness({
+    sales: (salesRes.data ?? []) as SaleWithSummary[],
+    payments: (paymentsRes.data ?? []) as Payment[],
+    customers: (customersRes.data ?? []) as CustomerWithSummary[],
+    period,
+  });
 }

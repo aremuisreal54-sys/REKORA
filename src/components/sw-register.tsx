@@ -7,9 +7,14 @@ export function SwRegister() {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
       return;
     }
-    navigator.serviceWorker.register("/sw.js").catch(() => {
-      // Service worker registration failure should never block app usage.
-    });
+    navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        registration.update().catch(() => {});
+      })
+      .catch(() => {
+        // Service worker registration failure should never block app usage.
+      });
   }, []);
 
   return null;

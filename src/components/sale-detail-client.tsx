@@ -4,6 +4,18 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Banknote,
+  CheckCircle2,
+  Landmark,
+  MoreHorizontal,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
   addPaymentAction,
   cancelSaleAction,
   correctSaleAction,
@@ -11,7 +23,11 @@ import {
   reversePaymentAction,
 } from "@/app/actions";
 import { StatusBadge } from "@/components/status-badge";
+import { Avatar } from "@/components/ui/avatar";
+import { DuePill } from "@/components/ui/due-pill";
+import { paymentMethodLabel } from "@/lib/activity";
 import { formatCalendarDate, getLagosTodayISO } from "@/lib/dates";
+import { getDueInfo } from "@/lib/due";
 import { parseLineItemsFromDescription } from "@/lib/line-items";
 import {
   formatKoboAsNaira,
@@ -19,6 +35,18 @@ import {
   parseNairaInputToKobo,
 } from "@/lib/money";
 import type { PaymentMethod, SaleDetail } from "@/lib/types";
+
+function MethodIcon({
+  method,
+  className,
+}: {
+  method: PaymentMethod;
+  className?: string;
+}) {
+  if (method === "transfer") return <Landmark className={className} />;
+  if (method === "cash") return <Banknote className={className} />;
+  return <MoreHorizontal className={className} />;
+}
 
 export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
   const router = useRouter();
@@ -66,6 +94,11 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
     parsedPayKobo !== null ? sale.balance_kobo - parsedPayKobo : null;
   const previewRemainingPaid =
     parsedPayKobo !== null ? sale.paid_kobo - parsedPayKobo : null;
+  const paidPct =
+    sale.total_kobo > 0
+      ? Math.min(100, Math.round((sale.paid_kobo / sale.total_kobo) * 100))
+      : 0;
+  const dueInfo = sale.due_date ? getDueInfo(sale.due_date) : null;
 
   function ensureOnline(): boolean {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -239,7 +272,9 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
     if (sale.paid_kobo > 0 && cancelRefundChoice === "refund") {
       const parsed = parseNairaInputToKobo(cancelRefundText);
       if (parsed === null || parsed <= 0) {
-        setError("Please enter a valid refund amount, or choose to keep the payment on record.");
+        setError(
+          "Please enter a valid refund amount, or choose to keep the payment on record."
+        );
         return;
       }
       if (parsed > sale.paid_kobo) {
@@ -269,7 +304,9 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
       setMode("view");
       setFeedback(
         refundAmountKobo > 0
-          ? `Sale cancelled and refund of ${formatKoboAsNaira(refundAmountKobo)} recorded.`
+          ? `Sale cancelled and refund of ${formatKoboAsNaira(
+              refundAmountKobo
+            )} recorded.`
           : "Sale marked as cancelled."
       );
       router.refresh();
@@ -281,53 +318,77 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
     }
   }
 
+  const isPaymentForm = mode === "add-payment" || mode === "record-refund";
+  const isRefundForm = mode === "record-refund";
+
   return (
     <div className="space-y-5">
       {/* Main summary card */}
       <section className="rounded-2xl border border-border bg-white p-5 shadow-xs">
-        <div className="flex items-start justify-between gap-3">
-          <div>
+        <div className="flex items-start gap-3">
+          <Avatar name={sale.customer_name} />
+          <div className="min-w-0 flex-1">
             <Link
               href={`/customers/${sale.customer_id}`}
-              className="text-sm font-semibold text-forest hover:underline"
+              className="text-xs font-semibold text-forest hover:underline"
             >
               {sale.customer_name}
             </Link>
-            <h1 className="mt-0.5 font-heading text-xl font-bold text-charcoal">
+            <h1 className="mt-0.5 font-heading text-lg font-bold leading-snug text-charcoal">
               {sale.description}
             </h1>
-            <p className="mt-1 text-xs text-muted">
-              Sold {formatCalendarDate(sale.sale_date)}
-              {sale.due_date ? ` · Due ${formatCalendarDate(sale.due_date)}` : ""}
-            </p>
-            {parsedLineItems && (
-              <ul className="mt-2 space-y-0.5 text-xs text-muted">
-                {parsedLineItems.map((item, index) => (
-                  <li key={index}>
-                    {item.quantity}x {item.name} — {item.subtotalText}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+              <span>Sold {formatCalendarDate(sale.sale_date)}</span>
+              {sale.due_date && dueInfo && (
+                <DuePill tone={dueInfo.tone} label={dueInfo.label} />
+              )}
+            </div>
           </div>
           <StatusBadge status={sale.status} />
         </div>
 
+        {parsedLineItems && (
+          <ul className="mt-3 space-y-1 rounded-xl border border-border bg-[#fbfdfc] p-3 text-xs">
+            {parsedLineItems.map((item, index) => (
+              <li
+                key={index}
+                className="flex items-center justify-between gap-3"
+              >
+                <span className="text-charcoal">
+                  <span className="font-semibold text-muted">
+                    {item.quantity}×
+                  </span>{" "}
+                  {item.name}
+                </span>
+                <span className="shrink-0 font-semibold text-charcoal">
+                  {item.subtotalText}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
         <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#f8fbf9] p-3.5 text-center">
           <div>
-            <p className="text-[11px] text-muted">Total</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+              Total
+            </p>
             <p className="mt-0.5 font-heading text-sm font-bold text-charcoal">
               {formatKoboAsNaira(sale.total_kobo)}
             </p>
           </div>
           <div>
-            <p className="text-[11px] text-muted">Net paid</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+              Net paid
+            </p>
             <p className="mt-0.5 font-heading text-sm font-bold text-forest">
               {formatKoboAsNaira(sale.paid_kobo)}
             </p>
           </div>
           <div>
-            <p className="text-[11px] text-muted">Balance</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+              Balance
+            </p>
             <p className="mt-0.5 font-heading text-sm font-bold text-charcoal">
               {sale.status_flag === "cancelled"
                 ? "Cancelled"
@@ -338,13 +399,32 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
           </div>
         </div>
 
+        {sale.status_flag === "active" && (
+          <div className="mt-3 flex items-center gap-2.5">
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#eef3f1]">
+              <div
+                className={`h-full rounded-full ${
+                  sale.balance_kobo === 0 ? "bg-forest" : "bg-forest/80"
+                }`}
+                style={{ width: `${paidPct}%` }}
+              />
+            </div>
+            <span className="shrink-0 text-[11px] font-semibold text-muted">
+              {paidPct}% paid
+            </span>
+          </div>
+        )}
+
         {sale.note && (
-          <p className="mt-3 text-xs text-muted">Note: {sale.note}</p>
+          <p className="mt-3 rounded-xl bg-cream px-3.5 py-2.5 text-xs text-charcoal">
+            Note: {sale.note}
+          </p>
         )}
 
         {feedback && (
-          <p className="mt-3 rounded-xl bg-mint-soft px-3.5 py-2.5 text-xs font-semibold text-forest">
-            {feedback}
+          <p className="mt-3 flex items-start gap-2 rounded-xl bg-mint-soft px-3.5 py-2.5 text-xs font-semibold text-forest">
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{feedback}</span>
           </p>
         )}
 
@@ -356,7 +436,7 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
 
         {/* Primary actions */}
         {mode === "view" && (
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 space-y-2">
             {sale.status_flag === "active" && sale.balance_kobo > 0 && (
               <button
                 type="button"
@@ -365,90 +445,133 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
                   setAmountText("");
                   setMode("add-payment");
                 }}
-                className="flex-1 rounded-xl bg-forest px-4 py-3 text-sm font-bold text-white transition hover:bg-forest-dark"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-3 text-sm font-bold text-white transition hover:bg-forest-dark active:scale-[0.99]"
               >
-                Add payment
+                <ArrowDownLeft className="h-4 w-4 stroke-[2.5]" />
+                <span>Record payment</span>
               </button>
             )}
-            {sale.paid_kobo > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setAmountText(koboToNairaInputString(sale.paid_kobo));
-                  setMode("record-refund");
-                }}
-                className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-charcoal hover:bg-cream"
-              >
-                Record refund
-              </button>
+            {sale.status_flag === "active" && sale.balance_kobo === 0 && (
+              <p className="flex items-center justify-center gap-1.5 rounded-xl bg-mint-soft px-4 py-2.5 text-xs font-semibold text-forest">
+                <CheckCircle2 className="h-4 w-4" />
+                This sale is paid in full.
+              </p>
             )}
-            {sale.status_flag === "active" && (
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setMode("correct");
-                }}
-                className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-charcoal hover:bg-mint-soft"
-              >
-                Correct
-              </button>
-            )}
-            {sale.status_flag === "active" && (
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setCancelRefundText(koboToNairaInputString(sale.paid_kobo));
-                  setCancelRefundChoice(sale.paid_kobo > 0 ? "refund" : "keep");
-                  setMode("cancel");
-                }}
-                className="rounded-xl border border-border px-4 py-3 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-              >
-                Cancel sale
-              </button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {sale.paid_kobo > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setAmountText(koboToNairaInputString(sale.paid_kobo));
+                    setMode("record-refund");
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border px-3 py-2.5 text-xs font-semibold text-charcoal hover:bg-cream"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Record refund</span>
+                </button>
+              )}
+              {sale.status_flag === "active" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setMode("correct");
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border px-3 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Correct</span>
+                </button>
+              )}
+              {sale.status_flag === "active" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setCancelRefundText(koboToNairaInputString(sale.paid_kobo));
+                    setCancelRefundChoice(sale.paid_kobo > 0 ? "refund" : "keep");
+                    setMode("cancel");
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border px-3 py-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Cancel sale</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>
 
-      {/* Add Payment or Record Refund Form */}
-      {(mode === "add-payment" || mode === "record-refund") && (
+      {/* Record payment / refund sheet (Bumpa + Zoho Books pattern) */}
+      {isPaymentForm && (
         <form
           onSubmit={(e) =>
-            handleAddPaymentOrRefund(
-              e,
-              mode === "record-refund" ? "refund" : "payment"
-            )
+            handleAddPaymentOrRefund(e, isRefundForm ? "refund" : "payment")
           }
-          className="space-y-4 rounded-2xl border border-forest/30 bg-white p-5 shadow-xs"
+          className={`space-y-4 rounded-2xl border bg-white p-5 shadow-xs ${
+            isRefundForm ? "border-rose-200" : "border-forest/30"
+          }`}
         >
-          <div className="flex items-center justify-between">
-            <h2 className="font-heading text-base font-bold text-charcoal">
-              {mode === "record-refund" ? "Record a refund" : "Add payment"}
-            </h2>
-            {mode === "add-payment" ? (
-              <button
-                type="button"
-                onClick={() =>
-                  setAmountText(koboToNairaInputString(sale.balance_kobo))
-                }
-                className="text-xs font-semibold text-forest hover:underline"
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span
+                className={`flex h-10 w-10 items-center justify-center rounded-full ${
+                  isRefundForm
+                    ? "bg-rose-50 text-rose-700"
+                    : "bg-mint-soft text-forest"
+                }`}
               >
-                Pay full balance ({formatKoboAsNaira(sale.balance_kobo)})
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() =>
-                  setAmountText(koboToNairaInputString(sale.paid_kobo))
-                }
-                className="text-xs font-semibold text-forest hover:underline"
-              >
-                Refund full paid ({formatKoboAsNaira(sale.paid_kobo)})
-              </button>
-            )}
+                {isRefundForm ? (
+                  <ArrowUpRight className="h-5 w-5" />
+                ) : (
+                  <ArrowDownLeft className="h-5 w-5" />
+                )}
+              </span>
+              <div>
+                <h2 className="font-heading text-base font-bold text-charcoal">
+                  {isRefundForm ? "Record a refund" : "Record payment"}
+                </h2>
+                <p className="text-xs text-muted">
+                  {sale.customer_name} · {sale.description}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMode("view")}
+              aria-label="Close payment form"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted hover:bg-mint-soft hover:text-charcoal"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Outstanding balance strip */}
+          <div
+            className={`flex items-center justify-between gap-3 rounded-xl px-3.5 py-3 ${
+              isRefundForm ? "bg-rose-50/70" : "bg-cream"
+            }`}
+          >
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                {isRefundForm ? "Paid so far" : "Outstanding balance"}
+              </p>
+              <p className="mt-0.5 font-heading text-xl font-bold tracking-tight text-charcoal">
+                {formatKoboAsNaira(
+                  isRefundForm ? sale.paid_kobo : sale.balance_kobo
+                )}
+              </p>
+            </div>
+            <p className="text-right text-[11px] leading-snug text-muted">
+              of {formatKoboAsNaira(sale.total_kobo)} total
+              <br />
+              {sale.paid_kobo > 0 && !isRefundForm
+                ? `${formatKoboAsNaira(sale.paid_kobo)} already paid`
+                : `Sold ${formatCalendarDate(sale.sale_date)}`}
+            </p>
           </div>
 
           <div>
@@ -458,66 +581,173 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
             >
               Amount (₦)
             </label>
-            <input
-              id="add-pay-amount"
-              type="text"
-              inputMode="decimal"
-              value={amountText}
-              onChange={(e) => setAmountText(e.target.value)}
-              placeholder="e.g. 15,000 or 15k"
-              className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-3 text-base text-charcoal outline-none focus:border-forest"
-            />
-            {mode === "add-payment" &&
+            <div className="relative mt-1.5">
+              <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 font-heading text-lg font-bold text-muted">
+                ₦
+              </span>
+              <input
+                id="add-pay-amount"
+                type="text"
+                inputMode="decimal"
+                value={amountText}
+                onChange={(e) => setAmountText(e.target.value)}
+                placeholder="e.g. 15,000 or 15k"
+                className="w-full rounded-xl border border-border py-3.5 pr-3.5 pl-9 font-heading text-xl font-bold text-charcoal outline-none placeholder:font-sans placeholder:text-base placeholder:font-normal focus:border-forest"
+              />
+            </div>
+
+            <div className="mt-2 flex flex-wrap gap-2">
+              {isRefundForm ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAmountText(koboToNairaInputString(sale.paid_kobo))
+                  }
+                  className="rounded-full border border-border bg-[#f8fbf9] px-3 py-1.5 text-xs font-semibold text-charcoal transition hover:border-forest hover:bg-mint-soft"
+                >
+                  Refund full paid ({formatKoboAsNaira(sale.paid_kobo)})
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAmountText(koboToNairaInputString(sale.balance_kobo))
+                    }
+                    className="rounded-full border border-border bg-[#f8fbf9] px-3 py-1.5 text-xs font-semibold text-charcoal transition hover:border-forest hover:bg-mint-soft"
+                  >
+                    Full balance ({formatKoboAsNaira(sale.balance_kobo)})
+                  </button>
+                  {sale.balance_kobo > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAmountText(
+                          koboToNairaInputString(Math.floor(sale.balance_kobo / 2))
+                        )
+                      }
+                      className="rounded-full border border-border bg-[#f8fbf9] px-3 py-1.5 text-xs font-semibold text-charcoal transition hover:border-forest hover:bg-mint-soft"
+                    >
+                      Half ({formatKoboAsNaira(Math.floor(sale.balance_kobo / 2))})
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Live balance preview */}
+            {!isRefundForm &&
               previewNewBalance !== null &&
               parsedPayKobo !== null &&
               parsedPayKobo > 0 && (
-                <p
-                  className={`mt-1 text-xs font-semibold ${
-                    previewNewBalance < 0 ? "text-rose-700" : "text-forest"
+                <div
+                  className={`mt-3 rounded-xl border px-3.5 py-2.5 ${
+                    previewNewBalance < 0
+                      ? "border-rose-200 bg-rose-50"
+                      : previewNewBalance === 0
+                      ? "border-mint bg-mint-soft"
+                      : "border-border bg-[#f8fbf9]"
                   }`}
                 >
-                  {previewNewBalance < 0
-                    ? "That's more than the customer owes."
-                    : previewNewBalance === 0
-                    ? "New balance after saving: Paid in full"
-                    : `New balance after saving: ${formatKoboAsNaira(
-                        previewNewBalance
-                      )}`}
-                </p>
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="text-muted">After this payment</span>
+                    <span
+                      className={`font-heading text-sm font-bold ${
+                        previewNewBalance < 0
+                          ? "text-rose-700"
+                          : previewNewBalance === 0
+                          ? "text-forest"
+                          : "text-charcoal"
+                      }`}
+                    >
+                      {previewNewBalance < 0
+                        ? "More than owed"
+                        : previewNewBalance === 0
+                        ? "Paid in full"
+                        : formatKoboAsNaira(previewNewBalance)}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-1 text-[11px] ${
+                      previewNewBalance < 0
+                        ? "font-semibold text-rose-700"
+                        : "text-muted"
+                    }`}
+                  >
+                    {previewNewBalance < 0
+                      ? "That's more than the customer owes."
+                      : previewNewBalance === 0
+                      ? "New balance after saving: Paid in full"
+                      : `New balance after saving: ${formatKoboAsNaira(
+                          previewNewBalance
+                        )}`}
+                  </p>
+                </div>
               )}
-            {mode === "record-refund" &&
+            {isRefundForm &&
               previewRemainingPaid !== null &&
               parsedPayKobo !== null &&
               parsedPayKobo > 0 && (
-                <p
-                  className={`mt-1 text-xs font-semibold ${
-                    previewRemainingPaid < 0 ? "text-rose-700" : "text-forest"
+                <div
+                  className={`mt-3 rounded-xl border px-3.5 py-2.5 ${
+                    previewRemainingPaid < 0
+                      ? "border-rose-200 bg-rose-50"
+                      : "border-border bg-[#f8fbf9]"
                   }`}
                 >
-                  {previewRemainingPaid < 0
-                    ? "Refund cannot be more than what the customer has paid."
-                    : `Net paid after refund: ${formatKoboAsNaira(
-                        previewRemainingPaid
-                      )}`}
-                </p>
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="text-muted">Net paid after refund</span>
+                    <span
+                      className={`font-heading text-sm font-bold ${
+                        previewRemainingPaid < 0
+                          ? "text-rose-700"
+                          : "text-charcoal"
+                      }`}
+                    >
+                      {previewRemainingPaid < 0
+                        ? "Too much"
+                        : formatKoboAsNaira(previewRemainingPaid)}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-1 text-[11px] ${
+                      previewRemainingPaid < 0
+                        ? "font-semibold text-rose-700"
+                        : "text-muted"
+                    }`}
+                  >
+                    {previewRemainingPaid < 0
+                      ? "Refund cannot be more than what the customer has paid."
+                      : `Net paid after refund: ${formatKoboAsNaira(
+                          previewRemainingPaid
+                        )}`}
+                  </p>
+                </div>
               )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            {(["transfer", "cash", "other"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setMethod(m)}
-                className={`rounded-xl border py-2.5 text-xs font-semibold capitalize ${
-                  method === m
-                    ? "border-forest bg-mint-soft text-forest"
-                    : "border-border text-muted"
-                }`}
-              >
-                {m}
-              </button>
-            ))}
+          <div>
+            <span className="block text-xs font-semibold text-charcoal">
+              How was it paid?
+            </span>
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
+              {(["transfer", "cash", "other"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setMethod(m)}
+                  aria-pressed={method === m}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
+                    method === m
+                      ? "border-forest bg-mint-soft text-forest"
+                      : "border-border bg-white text-muted hover:text-charcoal"
+                  }`}
+                >
+                  <MethodIcon method={m} className="h-3.5 w-3.5" />
+                  <span>{paymentMethodLabel(m)}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -533,7 +763,7 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
                 type="date"
                 value={paidOn}
                 onChange={(e) => setPaidOn(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm text-charcoal outline-none focus:border-forest"
+                className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
               />
             </div>
             <div>
@@ -549,9 +779,9 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
                 value={paymentNote}
                 onChange={(e) => setPaymentNote(e.target.value)}
                 placeholder={
-                  mode === "record-refund" ? "e.g. Returned shirt" : "e.g. OPay alert"
+                  isRefundForm ? "e.g. Returned shirt" : "e.g. OPay alert"
                 }
-                className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-sm text-charcoal outline-none focus:border-forest"
+                className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
               />
             </div>
           </div>
@@ -567,11 +797,15 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
             <button
               type="submit"
               disabled={busy}
-              className="flex-1 rounded-xl bg-forest px-4 py-3 text-sm font-bold text-white transition hover:bg-forest-dark disabled:opacity-60"
+              className={`flex-1 rounded-xl px-4 py-3 text-sm font-bold text-white transition disabled:opacity-60 ${
+                isRefundForm
+                  ? "bg-rose-700 hover:bg-rose-800"
+                  : "bg-forest hover:bg-forest-dark"
+              }`}
             >
               {busy
                 ? "Saving..."
-                : mode === "record-refund"
+                : isRefundForm
                 ? "Confirm refund"
                 : "Confirm payment"}
             </button>
@@ -585,9 +819,19 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
           onSubmit={handleCorrectSale}
           className="space-y-4 rounded-2xl border border-border bg-white p-5 shadow-xs"
         >
-          <h2 className="font-heading text-base font-bold text-charcoal">
-            Correct sale details
-          </h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-heading text-base font-bold text-charcoal">
+              Correct sale details
+            </h2>
+            <button
+              type="button"
+              onClick={() => setMode("view")}
+              aria-label="Close correction form"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted hover:bg-mint-soft hover:text-charcoal"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
           <div>
             <label className="block text-xs font-semibold text-charcoal">
               What was sold
@@ -744,7 +988,8 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
                 </div>
               ) : (
                 <p className="text-xs text-muted">
-                  Existing payments ({formatKoboAsNaira(sale.paid_kobo)}) stay in history, and you can still record a refund later if needed.
+                  Existing payments ({formatKoboAsNaira(sale.paid_kobo)}) stay in
+                  history, and you can still record a refund later if needed.
                 </p>
               )}
             </div>
@@ -783,42 +1028,61 @@ export function SaleDetailClient({ sale }: { sale: SaleDetail }) {
           <p className="text-xs text-muted">No payments recorded yet.</p>
         ) : (
           <div className="divide-y divide-border">
-            {sale.payments.map((p) => (
-              <div
-                key={p.id}
-                className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
-              >
-                <div>
-                  <p
-                    className={`text-sm font-semibold ${
+            {sale.payments.map((p) => {
+              const isRefund = p.kind === "refund";
+              return (
+                <div
+                  key={p.id}
+                  className="flex items-center gap-3 py-3 first:pt-1 last:pb-1"
+                >
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
                       p.reversed
-                        ? "line-through text-muted"
-                        : p.kind === "refund"
-                        ? "text-rose-700"
-                        : "text-charcoal"
+                        ? "bg-slate-100 text-slate-500"
+                        : isRefund
+                        ? "bg-rose-50 text-rose-700"
+                        : "bg-mint-soft text-forest"
                     }`}
                   >
-                    {p.kind === "refund" ? "Refund: -" : ""}
-                    {formatKoboAsNaira(p.amount_kobo)}
-                  </p>
-                  <p className="text-xs capitalize text-muted">
-                    {formatCalendarDate(p.paid_on)} · {p.method}
-                    {p.note ? ` · ${p.note}` : ""}
-                    {p.reversed ? " · Reversed" : ""}
-                  </p>
+                    {isRefund ? (
+                      <ArrowUpRight className="h-4 w-4" />
+                    ) : (
+                      <MethodIcon method={p.method} className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-sm font-semibold ${
+                        p.reversed
+                          ? "text-muted line-through"
+                          : isRefund
+                          ? "text-rose-700"
+                          : "text-charcoal"
+                      }`}
+                    >
+                      {isRefund ? "-" : ""}
+                      {formatKoboAsNaira(p.amount_kobo)}
+                    </p>
+                    <p className="truncate text-xs text-muted">
+                      {formatCalendarDate(p.paid_on)} ·{" "}
+                      {paymentMethodLabel(p.method)}
+                      {p.note ? ` · ${p.note}` : ""}
+                      {p.reversed ? " · Reversed" : ""}
+                    </p>
+                  </div>
+                  {!p.reversed && sale.status_flag === "active" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleReversePayment(p.id)}
+                      className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs font-semibold text-muted hover:bg-rose-50 hover:text-rose-800"
+                    >
+                      Reverse
+                    </button>
+                  )}
                 </div>
-                {!p.reversed && sale.status_flag === "active" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleReversePayment(p.id)}
-                    className="rounded-lg border border-border px-2.5 py-1 text-xs font-semibold text-muted hover:bg-rose-50 hover:text-rose-800"
-                  >
-                    Reverse
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

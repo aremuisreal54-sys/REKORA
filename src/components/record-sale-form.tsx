@@ -3,12 +3,24 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Banknote,
+  CalendarDays,
+  CheckCircle2,
+  Landmark,
+  MoreHorizontal,
+  Plus,
+  Trash2,
+  User,
+} from "lucide-react";
 import {
   createSaleAction,
   findSaleByRequestIdAction,
   searchCustomersAction,
 } from "@/app/actions";
+import { Avatar } from "@/components/ui/avatar";
+import { paymentMethodLabel } from "@/lib/activity";
 import { getLagosTodayISO } from "@/lib/dates";
 import { evaluateLineItems, type SaleLineItemInput } from "@/lib/line-items";
 import { formatKoboAsNaira, parseNairaInputToKobo } from "@/lib/money";
@@ -29,17 +41,36 @@ interface RecordSaleFormProps {
 }
 
 function toggleClass(active: boolean): string {
-  return `rounded-md px-2.5 py-1 ${
+  return `rounded-lg px-2.5 py-1.5 transition ${
     active ? "bg-white text-charcoal shadow-xs" : "text-muted"
   }`;
 }
 
 function paymentMethodClass(active: boolean): string {
-  return `rounded-xl border py-2.5 text-xs font-semibold capitalize transition ${
+  return `flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
     active
       ? "border-forest bg-mint-soft text-forest"
       : "border-border bg-white text-muted hover:text-charcoal"
   }`;
+}
+
+function MethodIcon({
+  method,
+  className,
+}: {
+  method: PaymentMethod;
+  className?: string;
+}) {
+  if (method === "transfer") return <Landmark className={className} />;
+  if (method === "cash") return <Banknote className={className} />;
+  return <MoreHorizontal className={className} />;
+}
+
+function lineSubtotalKobo(item: SaleLineItemInput): number | null {
+  if (!item.name.trim() || !item.unitPriceRaw.trim()) return null;
+  const unit = parseNairaInputToKobo(item.unitPriceRaw);
+  if (unit === null) return null;
+  return unit * item.quantity;
 }
 
 export function RecordSaleForm({
@@ -266,21 +297,22 @@ export function RecordSaleForm({
   if (step === "saved" && savedSale) {
     return (
       <div className="space-y-4 rounded-2xl border border-mint bg-white p-6 text-center shadow-xs">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-mint-soft text-forest">
-          <CheckCircle2 className="h-7 w-7" />
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-mint-soft text-forest">
+          <CheckCircle2 className="h-8 w-8" />
         </div>
 
-        <h2 className="font-heading text-xl font-bold text-charcoal">
-          Got it! Your sale has been recorded.
-        </h2>
-
-        <p className="text-sm text-muted">
-          {savedSale.balance_kobo > 0
-            ? `${savedSale.customer_name} still has ${formatKoboAsNaira(
-                savedSale.balance_kobo
-              )} to pay.`
-            : `${savedSale.customer_name} has paid in full.`}
-        </p>
+        <div>
+          <h2 className="font-heading text-xl font-bold text-charcoal">
+            Got it! Your sale has been recorded.
+          </h2>
+          <p className="mt-1 text-sm text-muted">
+            {savedSale.balance_kobo > 0
+              ? `${savedSale.customer_name} still has ${formatKoboAsNaira(
+                  savedSale.balance_kobo
+                )} to pay.`
+              : `${savedSale.customer_name} has paid in full.`}
+          </p>
+        </div>
 
         <div className="rounded-xl bg-[#f8fbf9] p-4 text-left text-sm">
           <div className="flex justify-between gap-3 py-1">
@@ -344,13 +376,13 @@ export function RecordSaleForm({
               <>
                 <Link
                   href={`/sales/${savedSale.id}`}
-                  className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+                  className="rounded-xl border border-border px-4 py-2.5 text-center text-xs font-semibold text-charcoal hover:bg-mint-soft"
                 >
                   View sale
                 </Link>
                 <Link
                   href="/"
-                  className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+                  className="rounded-xl border border-border px-4 py-2.5 text-center text-xs font-semibold text-charcoal hover:bg-mint-soft"
                 >
                   Back to Home
                 </Link>
@@ -389,13 +421,15 @@ export function RecordSaleForm({
           </p>
         </div>
 
-        <div className="space-y-2 rounded-xl bg-[#f8fbf9] p-4 text-sm">
-          <div className="flex justify-between">
+        <div className="space-y-2.5 rounded-xl bg-[#f8fbf9] p-4 text-sm">
+          <div className="flex justify-between gap-3">
             <span className="text-muted">Customer</span>
-            <span className="font-semibold text-charcoal">{customerLabel}</span>
+            <span className="text-right font-semibold text-charcoal">
+              {customerLabel}
+            </span>
           </div>
           <div className="flex justify-between gap-3">
-            <span className="text-muted">What was sold</span>
+            <span className="shrink-0 text-muted">What was sold</span>
             <span className="text-right font-semibold text-charcoal">
               {resolvedDescription}
             </span>
@@ -410,12 +444,20 @@ export function RecordSaleForm({
             <span className="text-muted">Paid now</span>
             <span className="font-semibold text-forest">
               {formatKoboAsNaira(parsedPaidKobo ?? 0)}
-              {(parsedPaidKobo ?? 0) > 0 ? ` (${method})` : ""}
+              {(parsedPaidKobo ?? 0) > 0
+                ? ` (${paymentMethodLabel(method)})`
+                : ""}
             </span>
           </div>
           <div className="flex justify-between border-t border-border pt-2">
             <span className="font-semibold text-charcoal">Left to pay</span>
-            <span className="font-heading font-bold text-charcoal">
+            <span
+              className={`font-heading font-bold ${
+                (previewBalanceKobo ?? 0) > 0
+                  ? "text-amber-700"
+                  : "text-forest"
+              }`}
+            >
               {previewBalanceKobo === 0
                 ? "Paid in full"
                 : formatKoboAsNaira(previewBalanceKobo ?? 0)}
@@ -475,9 +517,10 @@ export function RecordSaleForm({
   return (
     <form
       onSubmit={handleReview}
-      className="space-y-5 rounded-2xl border border-border bg-white p-5 shadow-xs"
+      className="space-y-4 rounded-2xl border border-border bg-white p-4 shadow-xs sm:p-5"
     >
-      <div className="space-y-2">
+      {/* 1. Who is buying (Bumpa-style quick customer picker) */}
+      <section className="space-y-2">
         <div className="flex items-center justify-between">
           <label
             htmlFor="customer-input"
@@ -499,31 +542,48 @@ export function RecordSaleForm({
             </button>
           )}
         </div>
-        <input
-          id="customer-input"
-          type="text"
-          autoFocus={autoFocusFirstField}
-          value={customerQuery}
-          onChange={(event) => {
-            setCustomerQuery(event.target.value);
-            if (selectedCustomer && event.target.value !== selectedCustomer.name) {
-              setSelectedCustomer(null);
-            }
-          }}
-          placeholder="Type name or leave blank for Walk-in customer"
-          className="w-full rounded-xl border border-border px-3.5 py-3 text-base text-charcoal outline-none focus:border-forest"
-        />
+
+        {selectedCustomer ? (
+          <div className="flex items-center gap-3 rounded-xl border border-forest/30 bg-mint-soft/60 px-3.5 py-3">
+            <Avatar name={selectedCustomer.name} size="sm" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-charcoal">
+                {selectedCustomer.name}
+              </p>
+              {selectedCustomer.phone && (
+                <p className="text-xs text-muted">{selectedCustomer.phone}</p>
+              )}
+            </div>
+            <input id="customer-input" type="hidden" value={customerQuery} readOnly />
+          </div>
+        ) : (
+          <div className="relative">
+            <User className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" />
+            <input
+              id="customer-input"
+              type="text"
+              autoFocus={autoFocusFirstField}
+              value={customerQuery}
+              onChange={(event) => {
+                setCustomerQuery(event.target.value);
+              }}
+              placeholder="Type name or leave blank for Walk-in customer"
+              className="w-full rounded-xl border border-border py-3 pr-3.5 pl-10 text-base text-charcoal outline-none focus:border-forest"
+            />
+          </div>
+        )}
 
         {!selectedCustomer && suggestions.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {suggestions.slice(0, 5).map((customer) => (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {suggestions.slice(0, 6).map((customer) => (
               <button
                 key={customer.id}
                 type="button"
                 onClick={() => handleSelectCustomer(customer)}
-                className="rounded-full border border-border bg-[#f8fbf9] px-3 py-1 text-xs font-medium text-charcoal transition hover:border-forest hover:bg-mint-soft"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-[#f8fbf9] py-1 pr-3 pl-1 text-xs font-medium text-charcoal transition hover:border-forest hover:bg-mint-soft"
               >
-                {customer.name}
+                <Avatar name={customer.name} size="sm" className="h-6 w-6 text-[9px]" />
+                <span>{customer.name}</span>
               </button>
             ))}
           </div>
@@ -538,9 +598,12 @@ export function RecordSaleForm({
             className="w-full rounded-xl border border-border px-3.5 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
           />
         )}
-      </div>
+      </section>
 
-      <div className="space-y-2">
+      <hr className="border-border" />
+
+      {/* 2. What was sold: quick total or itemized list */}
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-3">
           <span className="block text-sm font-semibold text-charcoal">
             What did you sell?
@@ -582,7 +645,9 @@ export function RecordSaleForm({
                     onClick={() => {
                       setDescription(item.description);
                       if (!totalText) {
-                        setTotalText(String(Math.round(item.total_kobo / 100)));
+                        setTotalText(
+                          String(Math.round(item.total_kobo / 100))
+                        );
                       }
                     }}
                     className="rounded-full border border-border bg-[#f8fbf9] px-3 py-1 text-xs text-muted transition hover:border-forest hover:text-charcoal"
@@ -594,84 +659,98 @@ export function RecordSaleForm({
             )}
           </>
         ) : (
-          <div className="space-y-2.5 rounded-xl border border-border bg-[#fbfdfc] p-3">
-            <p className="text-[11px] text-muted">
-              Add each item and price. REKORA calculates the total for you.
-            </p>
-            {lineItems.map((item, index) => (
-              <div
-                key={index}
-                className="grid grid-cols-[1fr_64px_104px_auto] items-end gap-2"
-              >
-                <div>
-                  {index === 0 && (
-                    <label className="mb-1 block text-[11px] font-semibold text-muted">
-                      Item
-                    </label>
-                  )}
-                  <input
-                    type="text"
-                    value={item.name}
-                    onChange={(event) =>
-                      updateLineItem(index, { name: event.target.value })
-                    }
-                    placeholder="e.g. Ankara dress"
-                    className="w-full rounded-lg border border-border px-2.5 py-2 text-sm text-charcoal outline-none focus:border-forest"
-                  />
-                </div>
-                <div>
-                  {index === 0 && (
-                    <label className="mb-1 block text-[11px] font-semibold text-muted">
-                      Qty
-                    </label>
-                  )}
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={item.quantity}
-                    onChange={(event) =>
-                      updateLineItem(index, {
-                        quantity: Math.max(1, Number(event.target.value) || 1),
-                      })
-                    }
-                    className="w-full rounded-lg border border-border px-2 py-2 text-sm text-charcoal outline-none focus:border-forest"
-                  />
-                </div>
-                <div>
-                  {index === 0 && (
-                    <label className="mb-1 block text-[11px] font-semibold text-muted">
-                      Price (₦)
-                    </label>
-                  )}
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={item.unitPriceRaw}
-                    onChange={(event) =>
-                      updateLineItem(index, { unitPriceRaw: event.target.value })
-                    }
-                    placeholder="15k"
-                    className="w-full rounded-lg border border-border px-2.5 py-2 text-sm text-charcoal outline-none focus:border-forest"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLineItems((previous) =>
-                      previous.length === 1
-                        ? previous
-                        : previous.filter((_, itemIndex) => itemIndex !== index)
-                    )
-                  }
-                  disabled={lineItems.length === 1}
-                  className="mb-0.5 inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
-                  aria-label={`Remove item ${index + 1}`}
+          <div className="space-y-2.5">
+            {lineItems.map((item, index) => {
+              const subtotal = lineSubtotalKobo(item);
+              return (
+                <div
+                  key={index}
+                  className="space-y-2 rounded-xl border border-border bg-[#fbfdfc] p-2.5"
                 >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-mint-soft text-[11px] font-bold text-forest">
+                      {index + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={item.name}
+                      onChange={(event) =>
+                        updateLineItem(index, { name: event.target.value })
+                      }
+                      placeholder="Item name (e.g. Ankara dress)"
+                      aria-label={`Item ${index + 1} name`}
+                      className="min-w-0 flex-1 rounded-lg border border-border bg-white px-2.5 py-2 text-sm text-charcoal outline-none focus:border-forest"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLineItems((previous) =>
+                          previous.length === 1
+                            ? previous
+                            : previous.filter(
+                                (_, itemIndex) => itemIndex !== index
+                              )
+                        )
+                      }
+                      disabled={lineItems.length === 1}
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-white text-muted hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
+                      aria-label={`Remove item ${index + 1}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-[64px_1fr_auto] items-center gap-2">
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-semibold text-muted">
+                        Qty
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={item.quantity}
+                        aria-label={`Item ${index + 1} quantity`}
+                        onChange={(event) =>
+                          updateLineItem(index, {
+                            quantity: Math.max(
+                              1,
+                              Number(event.target.value) || 1
+                            ),
+                          })
+                        }
+                        className="w-full rounded-lg border border-border bg-white px-2 py-2 text-sm text-charcoal outline-none focus:border-forest"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-semibold text-muted">
+                        Price each (₦)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={item.unitPriceRaw}
+                        aria-label={`Item ${index + 1} unit price`}
+                        onChange={(event) =>
+                          updateLineItem(index, {
+                            unitPriceRaw: event.target.value,
+                          })
+                        }
+                        placeholder="15k"
+                        className="w-full rounded-lg border border-border bg-white px-2.5 py-2 text-sm text-charcoal outline-none focus:border-forest"
+                      />
+                    </div>
+                    <div className="min-w-[64px] text-right">
+                      <p className="text-[10px] font-semibold text-muted">
+                        Subtotal
+                      </p>
+                      <p className="mt-1.5 font-heading text-sm font-bold text-charcoal">
+                        {subtotal !== null ? formatKoboAsNaira(subtotal) : "—"}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
             <button
               type="button"
               onClick={() =>
@@ -680,165 +759,208 @@ export function RecordSaleForm({
                   { name: "", quantity: 1, unitPriceRaw: "" },
                 ])
               }
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-2.5 py-1.5 text-xs font-semibold text-charcoal hover:bg-mint-soft"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-forest/40 bg-mint-soft/40 px-3 py-2.5 text-xs font-semibold text-forest transition hover:bg-mint-soft"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
               <span>Add item</span>
             </button>
             {lineItemsError && (
-              <p className="text-xs font-medium text-rose-700">{lineItemsError}</p>
+              <p className="text-xs font-medium text-rose-700">
+                {lineItemsError}
+              </p>
+            )}
+            {lineItemsEval && lineItemsEval.ok && (
+              <div className="flex items-center justify-between rounded-xl bg-mint-soft px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-forest">
+                  {lineItemsEval.items.length}{" "}
+                  {lineItemsEval.items.length === 1 ? "item" : "items"}
+                </span>
+                <span className="font-heading text-sm font-bold text-forest">
+                  {formatKoboAsNaira(lineItemsEval.totalKobo)}
+                </span>
+              </div>
             )}
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div>
-          <label
-            htmlFor="sale-total"
-            className="block text-sm font-semibold text-charcoal"
-          >
-            Total (₦)
-          </label>
-          <input
-            id="sale-total"
-            type="text"
-            inputMode="decimal"
-            value={
-              entryMode === "items" && parsedTotalKobo !== null
-                ? String(Math.round(parsedTotalKobo / 100))
-                : totalText
-            }
-            onChange={(event) => setTotalText(event.target.value)}
-            readOnly={entryMode === "items"}
-            placeholder="e.g. 45,000 or 45k"
-            className={`mt-1.5 w-full rounded-xl border border-border px-3.5 py-3 text-base text-charcoal outline-none focus:border-forest ${
-              entryMode === "items" ? "bg-[#f8fbf9] text-muted" : ""
-            }`}
-          />
-          <p className="mt-1 text-xs font-medium text-muted">
-            {parsedTotalKobo !== null && parsedTotalKobo > 0
-              ? `${formatKoboAsNaira(parsedTotalKobo)}${
-                  entryMode === "items" ? " (calculated from items)" : ""
-                }`
-              : entryMode === "items"
-              ? "Total is calculated from items"
-              : "Enter the full sale amount"}
-          </p>
-        </div>
+      <hr className="border-border" />
 
-        <div>
-          <div className="flex items-center justify-between">
-            <label
-              htmlFor="sale-paid"
-              className="text-sm font-semibold text-charcoal"
-            >
-              Paid so far (₦)
-            </label>
-            {parsedTotalKobo !== null && parsedTotalKobo > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setPaidText(String(Math.round(parsedTotalKobo / 100)))
-                }
-                className="text-xs font-semibold text-forest hover:underline"
-              >
-                Paid in full
-              </button>
-            )}
-          </div>
-          <input
-            id="sale-paid"
-            type="text"
-            inputMode="decimal"
-            value={paidText}
-            onChange={(event) => setPaidText(event.target.value)}
-            placeholder="0 if nothing paid yet"
-            className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-3 text-base text-charcoal outline-none focus:border-forest"
-          />
-          {previewBalanceKobo !== null && previewBalanceKobo >= 0 && (
-            <p className="mt-1 text-xs font-medium text-forest">
-              {previewBalanceKobo === 0
-                ? "Balance: Paid"
-                : `Balance left: ${formatKoboAsNaira(previewBalanceKobo)}`}
-            </p>
-          )}
-        </div>
-      </div>
-
-      {(parsedPaidKobo ?? 0) > 0 && (
-        <div>
-          <span className="block text-sm font-semibold text-charcoal">
-            Payment method
-          </span>
-          <div className="mt-1.5 grid grid-cols-3 gap-2">
-            {(["transfer", "cash", "other"] as const).map((option) => (
-              <button
-                key={option}
-                type="button"
-                onClick={() => setMethod(option)}
-                className={paymentMethodClass(method === option)}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div>
-          <label
-            htmlFor="sale-date"
-            className="block text-sm font-semibold text-charcoal"
-          >
-            Sale date
-          </label>
-          <input
-            id="sale-date"
-            type="date"
-            value={saleDate}
-            onChange={(event) => setSaleDate(event.target.value)}
-            className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
-          />
-        </div>
-
-        {(previewBalanceKobo === null || previewBalanceKobo > 0) && (
+      {/* 3. Money: total, paid now, method, balance preview */}
+      <section className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label
-              htmlFor="due-date"
+              htmlFor="sale-total"
               className="block text-sm font-semibold text-charcoal"
             >
-              Agreed due date (optional)
+              Total (₦)
             </label>
             <input
-              id="due-date"
+              id="sale-total"
+              type="text"
+              inputMode="decimal"
+              value={
+                entryMode === "items" && parsedTotalKobo !== null
+                  ? String(Math.round(parsedTotalKobo / 100))
+                  : totalText
+              }
+              onChange={(event) => setTotalText(event.target.value)}
+              readOnly={entryMode === "items"}
+              placeholder="e.g. 45,000 or 45k"
+              className={`mt-1.5 w-full rounded-xl border border-border px-3.5 py-3 font-heading text-lg font-bold text-charcoal outline-none placeholder:font-sans placeholder:text-base placeholder:font-normal focus:border-forest ${
+                entryMode === "items" ? "bg-[#f8fbf9] text-muted" : ""
+              }`}
+            />
+            <p className="mt-1 text-xs font-medium text-muted">
+              {parsedTotalKobo !== null && parsedTotalKobo > 0
+                ? `${formatKoboAsNaira(parsedTotalKobo)}${
+                    entryMode === "items" ? " (calculated from items)" : ""
+                  }`
+                : entryMode === "items"
+                ? "Total is calculated from items"
+                : "Enter the full sale amount"}
+            </p>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="sale-paid"
+                className="text-sm font-semibold text-charcoal"
+              >
+                Paid so far (₦)
+              </label>
+              {parsedTotalKobo !== null && parsedTotalKobo > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPaidText(String(Math.round(parsedTotalKobo / 100)))
+                  }
+                  className="text-xs font-semibold text-forest hover:underline"
+                >
+                  Paid in full
+                </button>
+              )}
+            </div>
+            <input
+              id="sale-paid"
+              type="text"
+              inputMode="decimal"
+              value={paidText}
+              onChange={(event) => setPaidText(event.target.value)}
+              placeholder="0 if nothing paid yet"
+              className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-3 font-heading text-lg font-bold text-charcoal outline-none placeholder:font-sans placeholder:text-base placeholder:font-normal focus:border-forest"
+            />
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              {paidText.trim() !== "" && (
+                <button
+                  type="button"
+                  onClick={() => setPaidText("")}
+                  className="text-[11px] font-semibold text-muted hover:text-charcoal"
+                >
+                  Nothing paid yet
+                </button>
+              )}
+              {previewBalanceKobo !== null && previewBalanceKobo >= 0 && (
+                <p
+                  className={`text-xs font-semibold ${
+                    previewBalanceKobo === 0
+                      ? "text-forest"
+                      : "text-amber-700"
+                  }`}
+                >
+                  {previewBalanceKobo === 0
+                    ? "Balance: Paid"
+                    : `Balance left: ${formatKoboAsNaira(previewBalanceKobo)}`}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {(parsedPaidKobo ?? 0) > 0 && (
+          <div>
+            <span className="block text-xs font-semibold text-charcoal">
+              Payment method
+            </span>
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
+              {(["transfer", "cash", "other"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => setMethod(option)}
+                  aria-pressed={method === option}
+                  className={paymentMethodClass(method === option)}
+                >
+                  <MethodIcon method={option} className="h-3.5 w-3.5" />
+                  <span>{paymentMethodLabel(option)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <hr className="border-border" />
+
+      {/* 4. When + note */}
+      <section className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="sale-date"
+              className="flex items-center gap-1.5 text-sm font-semibold text-charcoal"
+            >
+              <CalendarDays className="h-3.5 w-3.5 text-muted" />
+              <span>Sale date</span>
+            </label>
+            <input
+              id="sale-date"
               type="date"
-              value={dueDate}
-              min={saleDate}
-              onChange={(event) => setDueDate(event.target.value)}
+              value={saleDate}
+              onChange={(event) => setSaleDate(event.target.value)}
               className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
             />
           </div>
-        )}
-      </div>
 
-      <div>
-        <label
-          htmlFor="sale-note"
-          className="block text-sm font-semibold text-charcoal"
-        >
-          Note (optional)
-        </label>
-        <input
-          id="sale-note"
-          type="text"
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="e.g. Balance on delivery"
-          className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
-        />
-      </div>
+          {(previewBalanceKobo === null || previewBalanceKobo > 0) && (
+            <div>
+              <label
+                htmlFor="due-date"
+                className="block text-sm font-semibold text-charcoal"
+              >
+                Agreed due date (optional)
+              </label>
+              <input
+                id="due-date"
+                type="date"
+                value={dueDate}
+                min={saleDate}
+                onChange={(event) => setDueDate(event.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
+              />
+            </div>
+          )}
+        </div>
+
+        <div>
+          <label
+            htmlFor="sale-note"
+            className="block text-sm font-semibold text-charcoal"
+          >
+            Note (optional)
+          </label>
+          <input
+            id="sale-note"
+            type="text"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="e.g. Balance on delivery"
+            className="mt-1.5 w-full rounded-xl border border-border px-3.5 py-2.5 text-sm text-charcoal outline-none focus:border-forest"
+          />
+        </div>
+      </section>
 
       {error && (
         <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
@@ -846,9 +968,39 @@ export function RecordSaleForm({
         </p>
       )}
 
+      {/* Sticky-style live summary before submit */}
+      {previewBalanceKobo !== null && previewBalanceKobo >= 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-[#f8fbf9] px-3.5 py-3 text-xs">
+          <div>
+            <p className="text-muted">Total</p>
+            <p className="font-heading text-sm font-bold text-charcoal">
+              {formatKoboAsNaira(parsedTotalKobo ?? 0)}
+            </p>
+          </div>
+          <div>
+            <p className="text-muted">Paid now</p>
+            <p className="font-heading text-sm font-bold text-forest">
+              {formatKoboAsNaira(parsedPaidKobo ?? 0)}
+            </p>
+          </div>
+          <div className="text-right">
+            <p className="text-muted">Left to pay</p>
+            <p
+              className={`font-heading text-sm font-bold ${
+                previewBalanceKobo === 0 ? "text-forest" : "text-amber-700"
+              }`}
+            >
+              {previewBalanceKobo === 0
+                ? "Paid in full"
+                : formatKoboAsNaira(previewBalanceKobo)}
+            </p>
+          </div>
+        </div>
+      )}
+
       <button
         type="submit"
-        className="w-full rounded-xl bg-forest px-4 py-3.5 text-sm font-bold text-white transition hover:bg-forest-dark"
+        className="w-full rounded-xl bg-forest px-4 py-3.5 text-sm font-bold text-white transition hover:bg-forest-dark active:scale-[0.99]"
       >
         Review sale
       </button>

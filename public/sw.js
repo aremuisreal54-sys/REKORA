@@ -1,4 +1,4 @@
-const SHELL_CACHE = "rekora-shell-v1";
+const SHELL_CACHE = "rekora-shell-v2";
 const PRECACHE_URLS = ["/offline", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -32,12 +32,30 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Immutable Next.js static chunks & icons: cache-first for fast low-end Android loads
-  if (
-    url.pathname.startsWith("/_next/static/") ||
-    url.pathname === "/icon.svg" ||
-    url.pathname === "/manifest.webmanifest"
-  ) {
+  // Next.js static chunks: network-first so rebuilt/dev chunks never go stale,
+  // falling back to cache only when offline. (Cache-first once served stale
+  // chunks after a rebuild and broke the app with a webpack module error.)
+  if (url.pathname.startsWith("/_next/static/")) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cached = await caches.match(request);
+          if (cached) return cached;
+          throw new Error("offline");
+        })
+    );
+    return;
+  }
+
+  // Icons and manifest: cache-first is safe (rarely change, small).
+  if (url.pathname === "/icon.svg" || url.pathname === "/manifest.webmanifest") {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
