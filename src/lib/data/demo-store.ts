@@ -35,6 +35,7 @@ import type {
   CustomerDetail,
   CustomerWithSummary,
   Payment,
+  PaymentEvidenceRecord,
   Sale,
   SaleDetail,
   SaleWithSummary,
@@ -46,6 +47,7 @@ interface DemoDatabase {
   sales: Sale[];
   payments: Payment[];
   history: ChangeHistoryEntry[];
+  paymentEvidence?: PaymentEvidenceRecord[];
 }
 
 export const DEFAULT_DEMO_OWNER_ID = "owner-demo-001";
@@ -196,6 +198,7 @@ function createInitialSeed(): DemoDatabase {
       },
     ],
     history: [],
+    paymentEvidence: [],
   };
 }
 
@@ -211,9 +214,13 @@ async function readDb(dbPath = DEMO_DB_PATH): Promise<DemoDatabase> {
         sales: parsed.sales ?? [],
         payments: parsed.payments ?? [],
         history: parsed.history ?? [],
+        paymentEvidence: parsed.paymentEvidence ?? [],
       };
     }
-    return parsed;
+    return {
+      ...parsed,
+      paymentEvidence: parsed.paymentEvidence ?? [],
+    };
   } catch {
     const seed = createInitialSeed();
     await writeDb(seed, dbPath);
@@ -967,6 +974,104 @@ export function createDemoStore(dbPath = DEMO_DB_PATH) {
 
       await writeDb(db, dbPath);
       return { ok: true, data: summarizeSale(db, sale) };
+    },
+
+    async listPaymentEvidence(
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<PaymentEvidenceRecord[]> {
+      const db = await readDb(dbPath);
+      const { business } = ensureBusinessForOwner(db, ownerId);
+      return (db.paymentEvidence ?? [])
+        .filter((e) => e.business_id === business.id && e.status !== "deleted")
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    },
+
+    async savePaymentEvidence(
+      input: {
+        imageHash: string;
+        mimeType: "image/jpeg" | "image/png" | "image/webp";
+        extracted: Record<string, unknown>;
+        reference: string | null;
+        amountKobo: number | null;
+        status: "draft" | "confirmed" | "discarded" | "deleted";
+        paymentId?: string | null;
+      },
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<ActionResult<PaymentEvidenceRecord>> {
+      const db = await readDb(dbPath);
+      const { business } = ensureBusinessForOwner(db, ownerId);
+      const existing = (db.paymentEvidence ?? []).find(
+        (e) => e.business_id === business.id && e.image_hash === input.imageHash
+      );
+      if (existing && existing.status !== "deleted") {
+        return {
+          ok: false,
+          error: "This screenshot was already imported.",
+          code: "DUPLICATE_WARNING",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const record: PaymentEvidenceRecord = {
+        id: crypto.randomUUID(),
+        business_id: business.id,
+        created_by: ownerId,
+        image_hash: input.imageHash,
+        mime_type: input.mimeType,
+        extracted: input.extracted,
+        reference: input.reference,
+        amount_kobo: input.amountKobo,
+        status: input.status,
+        payment_id: input.paymentId ?? null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.paymentEvidence = [
+        ...(db.paymentEvidence ?? []).filter((e) => e.id !== existing?.id),
+        record,
+      ];
+      await writeDb(db, dbPath);
+      return { ok: true, data: record };
+    },
+
+    async updatePaymentEvidence(
+      input: {
+        id: string;
+        status: "draft" | "confirmed" | "discarded" | "deleted";
+        paymentId?: string | null;
+      },
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<ActionResult<PaymentEvidenceRecord>> {
+      const db = await readDb(dbPath);
+      const { business } = ensureBusinessForOwner(db, ownerId);
+      const record = (db.paymentEvidence ?? []).find(
+        (e) => e.id === input.id && e.business_id === business.id
+      );
+      if (!record) {
+        return { ok: false, error: "Evidence not found.", code: "NOT_FOUND" };
+      }
+      record.status = input.status;
+      record.payment_id = input.paymentId ?? record.payment_id;
+      record.updated_at = new Date().toISOString();
+      await writeDb(db, dbPath);
+      return { ok: true, data: record };
+    },
+
+    async deletePaymentEvidence(
+      id: string,
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<boolean> {
+      const db = await readDb(dbPath);
+      const { business } = ensureBusinessForOwner(db, ownerId);
+      const before = (db.paymentEvidence ?? []).length;
+      db.paymentEvidence = (db.paymentEvidence ?? []).filter(
+        (e) => !(e.id === id && e.business_id === business.id)
+      );
+      if (db.paymentEvidence.length !== before) {
+        await writeDb(db, dbPath);
+        return true;
+      }
+      return false;
     },
   };
 }

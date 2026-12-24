@@ -9,13 +9,18 @@ import {
   cancelSale,
   correctSale,
   createSale,
+  deletePaymentEvidence,
   findPaymentByRequestId,
   findSaleByRequestId,
   getCustomerDetail,
   getRecentItemSuggestions,
+  listOwing,
+  listPaymentEvidence,
   reversePayment,
+  savePaymentEvidence,
   searchCustomers,
   updateBusinessName,
+  updatePaymentEvidence,
 } from "@/lib/data/repository";
 import { DEFAULT_DEMO_OWNER_ID } from "@/lib/data/demo-store";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -28,6 +33,7 @@ import type {
   CorrectSaleInput,
   CreateSaleInput,
   CustomerWithSummary,
+  PaymentEvidenceRecord,
   SaleWithSummary,
 } from "@/lib/types";
 
@@ -173,6 +179,77 @@ export async function findPaymentByRequestIdAction(
   clientRequestId: string
 ): Promise<SaleWithSummary | null> {
   return findPaymentByRequestId(saleId, clientRequestId);
+}
+
+/** Context for AI voice interpretation and payment-to-order matching. */
+export async function getAssistantContextAction(): Promise<{
+  customers: string[];
+  openSales: Array<{
+    id: string;
+    customerName: string;
+    description: string;
+    balanceKobo: number;
+    saleDate: string;
+  }>;
+  evidence: PaymentEvidenceRecord[];
+}> {
+  const [customers, owing, evidence] = await Promise.all([
+    searchCustomers("", 30),
+    listOwing("biggest"),
+    listPaymentEvidence(),
+  ]);
+
+  return {
+    customers: customers.map((c) => c.name),
+    openSales: owing.slice(0, 25).map((sale) => ({
+      id: sale.id,
+      customerName: sale.customer_name,
+      description: sale.description,
+      balanceKobo: Number(sale.balance_kobo),
+      saleDate: sale.sale_date,
+    })),
+    evidence,
+  };
+}
+
+export async function savePaymentEvidenceAction(input: {
+  imageHash: string;
+  mimeType: "image/jpeg" | "image/png" | "image/webp";
+  extracted: Record<string, unknown>;
+  reference: string | null;
+  amountKobo: number | null;
+  status?: "draft" | "confirmed" | "discarded" | "deleted";
+}): Promise<ActionResult<PaymentEvidenceRecord>> {
+  const result = await savePaymentEvidence({
+    ...input,
+    status: input.status ?? "draft",
+  });
+  if (result.ok) revalidatePath("/");
+  return result;
+}
+
+export async function updatePaymentEvidenceAction(input: {
+  id: string;
+  status: "draft" | "confirmed" | "discarded" | "deleted";
+  paymentId?: string | null;
+}): Promise<ActionResult<PaymentEvidenceRecord>> {
+  const result = await updatePaymentEvidence(input);
+  if (result.ok) {
+    revalidatePath("/");
+    revalidatePath("/help");
+  }
+  return result;
+}
+
+export async function deletePaymentEvidenceAction(
+  id: string
+): Promise<boolean> {
+  const removed = await deletePaymentEvidence(id);
+  if (removed) {
+    revalidatePath("/");
+    revalidatePath("/help");
+  }
+  return removed;
 }
 
 export async function signOutAction(): Promise<void> {

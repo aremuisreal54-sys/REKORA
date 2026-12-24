@@ -1,4 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import {
+  AssistantProvider,
+  CaptureHandoff,
+} from "@/components/assistant-provider";
 import { SaleModalProvider } from "@/components/sale-modal-provider";
 import { SwRegister } from "@/components/sw-register";
 import { Telemetry } from "@/components/telemetry";
@@ -30,7 +34,10 @@ export default function RootLayout({
       <body className="min-h-screen antialiased selection:bg-mint selection:text-charcoal">
         <Telemetry />
         <SwRegister />
-        <SaleModalProvider>{children}</SaleModalProvider>
+        <AssistantProvider>
+          <CaptureHandoff />
+          <SaleModalProvider>{children}</SaleModalProvider>
+        </AssistantProvider>
       </body>
     </html>
   );

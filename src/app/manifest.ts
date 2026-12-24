@@ -11,6 +11,14 @@ export default function manifest(): MetadataRoute.Manifest {
     background_color: "#FFF4E5",
     theme_color: "#176B52",
     orientation: "portrait",
+    share_target: {
+      action: "/api/share-target",
+      method: "POST",
+      enctype: "multipart/form-data",
+      params: {
+        files: [{ name: "receipt", accept: ["image/jpeg", "image/png", "image/webp"] }],
+      },
+    },
     icons: [
       {
         src: "/icon.svg",

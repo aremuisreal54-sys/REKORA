@@ -1,3 +1,24 @@
+export type PaymentEvidenceStatus =
+  | "draft"
+  | "confirmed"
+  | "discarded"
+  | "deleted";
+
+export interface PaymentEvidenceRecord {
+  id: string;
+  business_id: string;
+  created_by: string | null;
+  image_hash: string;
+  mime_type: "image/jpeg" | "image/png" | "image/webp";
+  extracted: Record<string, unknown>;
+  reference: string | null;
+  amount_kobo: number | null;
+  status: PaymentEvidenceStatus;
+  payment_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export type PaymentMethod = "transfer" | "cash" | "other";
 export type PaymentKind = "payment" | "refund";
 export type SaleStatusFlag = "active" | "cancelled";

@@ -8,9 +8,11 @@ import {
   Clock,
   HelpCircle,
   Home,
+  Mic,
   Plus,
   Users,
 } from "lucide-react";
+import { useAssistant } from "./assistant-provider";
 import { AppLockGate } from "./app-lock";
 import { NetworkStatusBanner } from "./network-status-banner";
 import { RecordSaleButton } from "./record-sale-button";
@@ -42,6 +44,7 @@ export function AppShell({
   isDemoMode?: boolean;
 }) {
   const pathname = usePathname();
+  const { openVoiceAssistant } = useAssistant();
 
   return (
     <AppLockGate>
@@ -57,6 +60,15 @@ export function AppShell({
               )}
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={openVoiceAssistant}
+                aria-label="Open voice assistant"
+                title="Voice assistant"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border text-forest transition hover:bg-mint-soft"
+              >
+                <Mic className="h-4 w-4" />
+              </button>
               {isDemoMode && (
                 <span className="hidden rounded-full bg-mint-soft px-2.5 py-1 text-[11px] font-semibold text-forest sm:inline-block">
                   Local preview

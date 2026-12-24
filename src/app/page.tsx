@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, Clock, Plus, ReceiptText, Wallet } from "lucide-react";
+import { AssistantQuickActions } from "@/components/assistant-quick-actions";
 import { AppShell } from "@/components/app-shell";
 import { BusinessNamePrompt } from "@/components/business-name-prompt";
 import { RecordSaleButton } from "@/components/record-sale-button";
@@ -115,6 +116,8 @@ export default async function HomePage() {
               <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
+
+          <AssistantQuickActions />
         </section>
 
         {!businessName && <BusinessNamePrompt currentName={null} />}

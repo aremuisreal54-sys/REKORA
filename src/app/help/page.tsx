@@ -2,9 +2,10 @@ import Link from "next/link";
 import { ArrowRight, Mail, MessageCircle, ShieldCheck } from "lucide-react";
 import { AppLockSettings } from "@/components/app-lock";
 import { AppShell } from "@/components/app-shell";
+import { AssistantSettingsPanel } from "@/components/assistant-settings-panel";
 import { BusinessNamePrompt } from "@/components/business-name-prompt";
 import { signOutAction } from "@/app/actions";
-import { getDashboardData } from "@/lib/data/repository";
+import { getDashboardData, listPaymentEvidence } from "@/lib/data/repository";
 import { getSupportConfig, isSupabaseConfigured } from "@/lib/supabase/config";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +13,10 @@ export const dynamic = "force-dynamic";
 export default async function HelpPage() {
   const support = getSupportConfig();
   const supabaseConfigured = isSupabaseConfigured();
-  const dashboard = await getDashboardData();
+  const [dashboard, evidence] = await Promise.all([
+    getDashboardData(),
+    listPaymentEvidence(),
+  ]);
 
   return (
     <AppShell
@@ -84,6 +88,8 @@ export default async function HelpPage() {
             </li>
           </ul>
         </section>
+
+        <AssistantSettingsPanel evidence={evidence} />
 
         <AppLockSettings />
 

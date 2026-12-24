@@ -69,6 +69,9 @@ function initialErrorMessage(code?: string): string | null {
   if (code === "google_cancelled") {
     return "Google sign-in was cancelled. You can try again or use your phone number.";
   }
+  if (code === "link_expired") {
+    return "That sign-in link has expired or was already used. Please request a fresh code.";
+  }
   return "Your sign-in link expired or didn't work. Please request a fresh code.";
 }
 

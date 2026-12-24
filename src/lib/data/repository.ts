@@ -30,6 +30,7 @@ import type {
   CustomerDetail,
   CustomerWithSummary,
   Payment,
+  PaymentEvidenceRecord,
   SaleDetail,
   SaleWithSummary,
 } from "@/lib/types";
@@ -793,4 +794,128 @@ export async function getBusinessSummary(
     customers: (unwrapOrThrow(customersRes, "Load customers") ?? []) as CustomerWithSummary[],
     period,
   });
+}
+
+export async function listPaymentEvidence(): Promise<PaymentEvidenceRecord[]> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.listPaymentEvidence(ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const rows = unwrapOrThrow(
+    await supabase
+      .from("payment_evidence")
+      .select("*")
+      .neq("status", "deleted")
+      .order("created_at", { ascending: false })
+      .limit(200),
+    "Load payment evidence"
+  );
+  return (rows ?? []) as PaymentEvidenceRecord[];
+}
+
+export async function savePaymentEvidence(input: {
+  imageHash: string;
+  mimeType: "image/jpeg" | "image/png" | "image/webp";
+  extracted: Record<string, unknown>;
+  reference: string | null;
+  amountKobo: number | null;
+  status: "draft" | "confirmed" | "discarded" | "deleted";
+  paymentId?: string | null;
+}): Promise<ActionResult<PaymentEvidenceRecord>> {
+  if (!/^[a-f0-9]{32,128}$/i.test(input.imageHash)) {
+    return { ok: false, error: "Invalid image fingerprint.", code: "VALIDATION_ERROR" };
+  }
+
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.savePaymentEvidence(input, ownerId);
+  }
+
+  const business = await ensureSupabaseBusiness();
+  if (!business) {
+    return { ok: false, error: "Please sign in first.", code: "NOT_FOUND" };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+  if (authError) throw new Error(`Auth check failed: ${authError.message}`);
+  if (!user) return { ok: false, error: "Please sign in first.", code: "NOT_FOUND" };
+
+  const { data, error } = await supabase
+    .from("payment_evidence")
+    .insert({
+      business_id: business.id,
+      created_by: user.id,
+      image_hash: input.imageHash,
+      mime_type: input.mimeType,
+      extracted: input.extracted,
+      reference: input.reference,
+      amount_kobo: input.amountKobo,
+      status: input.status,
+      payment_id: input.paymentId ?? null,
+    })
+    .select("*")
+    .single();
+
+  if (error) {
+    if (error.code === "23505") {
+      return {
+        ok: false,
+        error: "This screenshot was already imported.",
+        code: "DUPLICATE_WARNING",
+      };
+    }
+    throw new Error(`Save payment evidence failed: ${error.message}`);
+  }
+
+  return { ok: true, data: data as PaymentEvidenceRecord };
+}
+
+export async function updatePaymentEvidence(input: {
+  id: string;
+  status: "draft" | "confirmed" | "discarded" | "deleted";
+  paymentId?: string | null;
+}): Promise<ActionResult<PaymentEvidenceRecord>> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.updatePaymentEvidence(input, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("payment_evidence")
+    .update({
+      status: input.status,
+      ...(input.paymentId !== undefined ? { payment_id: input.paymentId } : {}),
+    })
+    .eq("id", input.id)
+    .select("*")
+    .maybeSingle();
+
+  if (error) throw new Error(`Update payment evidence failed: ${error.message}`);
+  if (!data) return { ok: false, error: "Evidence not found.", code: "NOT_FOUND" };
+  return { ok: true, data: data as PaymentEvidenceRecord };
+}
+
+export async function deletePaymentEvidence(id: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.deletePaymentEvidence(id, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("payment_evidence")
+    .delete()
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+
+  if (error) throw new Error(`Delete payment evidence failed: ${error.message}`);
+  return Boolean(data);
 }
