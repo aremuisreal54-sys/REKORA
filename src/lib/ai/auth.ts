@@ -13,7 +13,7 @@ export async function authorizeAiRequest(
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     "local-preview";
 
-  let ownerKey = `ip:${forwardedFor}`;
+  let ownerKey = `preview:${forwardedFor}`;
 
   if (isSupabaseConfigured()) {
     const supabase = await createSupabaseServerClient();
@@ -29,6 +29,14 @@ export async function authorizeAiRequest(
       return { ok: false, status: 401, error: "Please sign in first." };
     }
     ownerKey = `user:${user.id}`;
+  } else if (process.env.NODE_ENV === "production") {
+    // No sign-in configured in production: never expose the paid AI endpoints
+    // to anonymous traffic (the app falls back to demo mode in this state).
+    return {
+      ok: false,
+      status: 503,
+      error: "This feature isn't available until sign-in is configured.",
+    };
   }
 
   const limit = checkSlidingWindowLimit({

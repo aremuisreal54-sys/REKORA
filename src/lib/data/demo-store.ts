@@ -19,6 +19,12 @@ import {
 } from "@/lib/limits";
 import { formatKoboAsNaira } from "@/lib/money";
 import {
+  EVIDENCE_ALREADY_RECORDED,
+  EVIDENCE_CLAIM_IN_FLIGHT_MS,
+  EVIDENCE_CLAIM_TTL_MS,
+  EVIDENCE_IN_ANOTHER_WINDOW,
+} from "@/lib/ai/payment-draft";
+import {
   summarizeBusiness,
   type BusinessSummary,
   type SummaryPeriod,
@@ -34,7 +40,9 @@ import type {
   Customer,
   CustomerDetail,
   CustomerWithSummary,
+  EvidenceClaimResult,
   Payment,
+  PaymentEvidenceInput,
   PaymentEvidenceRecord,
   Sale,
   SaleDetail,
@@ -982,33 +990,63 @@ export function createDemoStore(dbPath = DEMO_DB_PATH) {
       const db = await readDb(dbPath);
       const { business } = ensureBusinessForOwner(db, ownerId);
       return (db.paymentEvidence ?? [])
-        .filter((e) => e.business_id === business.id && e.status !== "deleted")
+        .filter((e) => e.business_id === business.id && e.payment_id !== null)
         .sort((a, b) => b.created_at.localeCompare(a.created_at));
     },
 
-    async savePaymentEvidence(
-      input: {
-        imageHash: string;
-        mimeType: "image/jpeg" | "image/png" | "image/webp";
-        extracted: Record<string, unknown>;
-        reference: string | null;
-        amountKobo: number | null;
-        status: "draft" | "confirmed" | "discarded" | "deleted";
-        paymentId?: string | null;
-      },
+    async claimPaymentEvidence(
+      input: PaymentEvidenceInput,
+      claimRequestId: string,
       ownerId = DEFAULT_DEMO_OWNER_ID
-    ): Promise<ActionResult<PaymentEvidenceRecord>> {
+    ): Promise<EvidenceClaimResult> {
+      if (!/^[a-f0-9]{32,128}$/i.test(input.imageHash)) {
+        return { ok: false, error: "Invalid image fingerprint.", code: "VALIDATION_ERROR" };
+      }
       const db = await readDb(dbPath);
       const { business } = ensureBusinessForOwner(db, ownerId);
-      const existing = (db.paymentEvidence ?? []).find(
+      const nowMs = Date.now();
+
+      // Retention: forget this business's abandoned claims.
+      db.paymentEvidence = (db.paymentEvidence ?? []).filter(
+        (e) =>
+          !(
+            e.business_id === business.id &&
+            e.payment_id === null &&
+            nowMs - Date.parse(e.created_at) > EVIDENCE_CLAIM_TTL_MS
+          )
+      );
+
+      const fields = {
+        image_hash: input.imageHash,
+        mime_type: input.mimeType,
+        extracted: input.extracted,
+        reference: input.reference,
+        direction: input.direction,
+        provider: input.provider,
+        amount_kobo: input.amountKobo,
+        paid_on: input.paidOn,
+      };
+      const existing = db.paymentEvidence.find(
         (e) => e.business_id === business.id && e.image_hash === input.imageHash
       );
-      if (existing && existing.status !== "deleted") {
-        return {
-          ok: false,
-          error: "This screenshot was already imported.",
-          code: "DUPLICATE_WARNING",
-        };
+
+      if (existing) {
+        if (existing.payment_id !== null) {
+          return { ok: false, error: EVIDENCE_ALREADY_RECORDED, code: "DUPLICATE_WARNING" };
+        }
+        const heldByAnotherRequest =
+          Boolean(existing.claim_request_id) &&
+          existing.claim_request_id !== claimRequestId &&
+          nowMs - Date.parse(existing.updated_at) < EVIDENCE_CLAIM_IN_FLIGHT_MS;
+        if (heldByAnotherRequest) {
+          return { ok: false, error: EVIDENCE_IN_ANOTHER_WINDOW, code: "DUPLICATE_WARNING" };
+        }
+        Object.assign(existing, fields, {
+          claim_request_id: claimRequestId,
+          updated_at: new Date().toISOString(),
+        });
+        await writeDb(db, dbPath);
+        return { ok: true, data: existing, created: false };
       }
 
       const nowIso = new Date().toISOString();
@@ -1016,42 +1054,32 @@ export function createDemoStore(dbPath = DEMO_DB_PATH) {
         id: crypto.randomUUID(),
         business_id: business.id,
         created_by: ownerId,
-        image_hash: input.imageHash,
-        mime_type: input.mimeType,
-        extracted: input.extracted,
-        reference: input.reference,
-        amount_kobo: input.amountKobo,
-        status: input.status,
-        payment_id: input.paymentId ?? null,
+        ...fields,
+        claim_request_id: claimRequestId,
+        payment_id: null,
         created_at: nowIso,
         updated_at: nowIso,
       };
-      db.paymentEvidence = [
-        ...(db.paymentEvidence ?? []).filter((e) => e.id !== existing?.id),
-        record,
-      ];
+      db.paymentEvidence = [...(db.paymentEvidence ?? []), record];
       await writeDb(db, dbPath);
-      return { ok: true, data: record };
+      return { ok: true, data: record, created: true };
     },
 
-    async updatePaymentEvidence(
-      input: {
-        id: string;
-        status: "draft" | "confirmed" | "discarded" | "deleted";
-        paymentId?: string | null;
-      },
+    async linkPaymentEvidence(
+      id: string,
+      link: { paymentId: string | null },
       ownerId = DEFAULT_DEMO_OWNER_ID
     ): Promise<ActionResult<PaymentEvidenceRecord>> {
       const db = await readDb(dbPath);
       const { business } = ensureBusinessForOwner(db, ownerId);
       const record = (db.paymentEvidence ?? []).find(
-        (e) => e.id === input.id && e.business_id === business.id
+        (e) => e.id === id && e.business_id === business.id
       );
       if (!record) {
         return { ok: false, error: "Evidence not found.", code: "NOT_FOUND" };
       }
-      record.status = input.status;
-      record.payment_id = input.paymentId ?? record.payment_id;
+      record.payment_id = link.paymentId;
+      record.claim_request_id = null;
       record.updated_at = new Date().toISOString();
       await writeDb(db, dbPath);
       return { ok: true, data: record };
@@ -1072,6 +1100,57 @@ export function createDemoStore(dbPath = DEMO_DB_PATH) {
         return true;
       }
       return false;
+    },
+
+    async listRefundableSales(
+      query = "",
+      limit = 20,
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<SaleWithSummary[]> {
+      const db = await readDb(dbPath);
+      const { business } = ensureBusinessForOwner(db, ownerId);
+      const paidBySale = new Map<string, number>();
+      for (const p of db.payments ?? []) {
+        if (p.business_id !== business.id || p.reversed) continue;
+        paidBySale.set(
+          p.sale_id,
+          (paidBySale.get(p.sale_id) ?? 0) +
+            (p.kind === "refund" ? -p.amount_kobo : p.amount_kobo)
+        );
+      }
+      const refundable = (db.sales ?? [])
+        .filter(
+          (s) =>
+            s.business_id === business.id &&
+            s.status_flag === "active" &&
+            (paidBySale.get(s.id) ?? 0) > 0
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, limit);
+      const trimmed = query.trim().toLowerCase();
+      const filtered = trimmed
+        ? refundable.filter((s) => {
+            const customer = (db.customers ?? []).find(
+              (c) => c.id === s.customer_id
+            );
+            return (customer?.name ?? "").toLowerCase().includes(trimmed);
+          })
+        : refundable;
+      return filtered.map((s) => summarizeSale(db, s));
+    },
+
+    async getPaymentIdByRequestId(
+      clientRequestId: string,
+      ownerId = DEFAULT_DEMO_OWNER_ID
+    ): Promise<string | null> {
+      const db = await readDb(dbPath);
+      const { business } = ensureBusinessForOwner(db, ownerId);
+      const match = (db.payments ?? []).find(
+        (p) =>
+          p.business_id === business.id &&
+          p.client_request_id === clientRequestId
+      );
+      return match?.id ?? null;
     },
   };
 }

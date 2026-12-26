@@ -1,4 +1,6 @@
-export type ShakeSensitivity = "low" | "medium" | "high";
+import type { ShakeSensitivity } from "@/lib/shake";
+
+export type { ShakeSensitivity };
 
 export interface AssistantSettings {
   /** User explicitly opted in to microphone / speech interpretation. */

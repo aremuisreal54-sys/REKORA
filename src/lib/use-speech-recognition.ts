@@ -87,6 +87,21 @@ export function useSpeechRecognition() {
     setInterimTranscript("");
   }, [supported]);
 
+  const getTranscript = useCallback(
+    () => finalTextRef.current.trim(),
+    []
+  );
+
+  /** recognition.stop() is asynchronous; give the browser a moment to deliver
+   *  the final chunks, then read the settled transcript. */
+  const collectFinal = useCallback(
+    async (waitMs = 450): Promise<string> => {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      return finalTextRef.current.trim();
+    },
+    []
+  );
+
   const start = useCallback(() => {
     const Constructor = getRecognitionConstructor();
     if (!Constructor) {
@@ -182,6 +197,8 @@ export function useSpeechRecognition() {
     start,
     stop,
     cancel,
+    getTranscript,
+    collectFinal,
     clearError: () => setError(null),
     setTranscript,
   };

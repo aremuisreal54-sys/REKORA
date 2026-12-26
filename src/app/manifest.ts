@@ -11,12 +11,16 @@ export default function manifest(): MetadataRoute.Manifest {
     background_color: "#FFF4E5",
     theme_color: "#176B52",
     orientation: "portrait",
+    // Android Chrome (installed app): "Share to REKORA" sends the chosen
+    // screenshot to the service worker, which hands it to Smart Payment
+    // Capture. iOS Safari does not support share targets; iPhone uses the
+    // gallery/file picker instead.
     share_target: {
-      action: "/api/share-target",
+      action: "/share",
       method: "POST",
       enctype: "multipart/form-data",
       params: {
-        files: [{ name: "receipt", accept: ["image/jpeg", "image/png", "image/webp"] }],
+        files: [{ name: "receipt", accept: ["image/*"] }],
       },
     },
     icons: [

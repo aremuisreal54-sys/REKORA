@@ -115,13 +115,6 @@ async function callGeminiJson<T>(params: {
 
 export interface VoiceInterpretContext {
   todayLagos: string;
-  customers: readonly string[];
-  openSales: readonly {
-    id: string;
-    customerName: string;
-    description: string;
-    balanceKobo: number;
-  }[];
 }
 
 const VOICE_SYSTEM_PROMPT = `You interpret short spoken business notes from Nigerian small-business owners for REKORA, a sales and payment tracker.
@@ -135,6 +128,7 @@ Return ONLY a JSON object with these keys:
   "paymentMethod": "transfer" | "cash" | "other" | null,
   "customerName": string | null,
   "saleDate": "YYYY-MM-DD" | null,
+  "transcript": string,
   "confidence": number between 0 and 1,
   "notes": string[]
 }
@@ -143,14 +137,23 @@ Rules:
 - "paid everything" / "paid in full" means amountPaidKobo equals totalKobo.
 - Never fabricate an amount, customer, item or payment method. Use null when not stated.
 - Do NOT calculate or output a balance; REKORA computes it authoritatively as totalKobo - amountPaidKobo.
-- Today's Lagos date is provided in the user message.
-- Known customers and open sales are context only; use them to match a mentioned name, never to invent a payment allocation.
+- transcript is the note verbatim (for audio, your transcription of the speech).
+- Do not match customers against any record list; REKORA matches names itself. Customer names come only from what was said.
 - Never output account numbers, bank passwords, card numbers or OTPs.`;
 
-/** Returns a validated draft; financial arithmetic is recomputed outside the model. */
+export interface VoiceAiResult {
+  draft: VoiceDraft;
+  transcript: string;
+}
+
+/**
+ * Returns a validated draft; financial arithmetic is recomputed outside the model.
+ * Customer and open-sale records are deliberately NOT sent to the model
+ * (privacy): REKORA matches names against its own database after extraction.
+ */
 export async function interpretVoiceWithGemini(
   transcript: string,
-  context: VoiceInterpretContext
+  todayLagos: string
 ): Promise<VoiceDraft> {
   const raw = await callGeminiJson<Record<string, unknown>>({
     systemInstruction: VOICE_SYSTEM_PROMPT,
@@ -158,31 +161,60 @@ export async function interpretVoiceWithGemini(
       {
         text: JSON.stringify({
           transcript: transcript.slice(0, 2000),
-          todayLagos: context.todayLagos,
-          knownCustomers: context.customers.slice(0, 30),
-          openSales: context.openSales.slice(0, 20),
+          todayLagos,
         }),
       },
     ],
   });
 
-  return buildSaleDraftFromInterpretation(raw as never, context.todayLagos, "gemini");
+  return buildSaleDraftFromInterpretation(raw as never, todayLagos, "gemini");
+}
+
+/** Speech fallback for browsers without SpeechRecognition: transcribe + interpret a recording. */
+export async function interpretVoiceAudioWithGemini(params: {
+  audioBase64: string;
+  mimeType: string;
+  todayLagos: string;
+}): Promise<VoiceAiResult> {
+  const raw = await callGeminiJson<Record<string, unknown>>({
+    systemInstruction: VOICE_SYSTEM_PROMPT,
+    maxOutputTokens: 1024,
+    parts: [
+      {
+        text: `Today in Lagos: ${params.todayLagos}. Transcribe the spoken note, then interpret it.`,
+      },
+      {
+        inlineData: { mimeType: params.mimeType, data: params.audioBase64 },
+      },
+    ],
+  });
+
+  return {
+    draft: buildSaleDraftFromInterpretation(raw as never, params.todayLagos, "gemini"),
+    transcript:
+      typeof raw.transcript === "string" ? raw.transcript.trim() : "",
+  };
 }
 
 const PAYMENT_SYSTEM_PROMPT = `You read Nigerian bank and fintech payment receipts (OPay, Moniepoint, PalmPay, Kuda, GTBank, Zenith, Access, UBA, First Bank, Stanbic, POS slips, etc.) from a single screenshot.
 Return ONLY a JSON object with these keys:
 {
   "direction": "received" | "sent" | "unknown",
+  "directionEvidence": string | null,
   "amount": string | null,
   "paidOn": "YYYY-MM-DD" | null,
   "reference": string | null,
-  "counterparty": string | null,
+  "sender": string | null,
+  "recipient": string | null,
   "description": string | null,
   "provider": string | null,
   "status": "successful" | "pending" | "failed" | "unknown",
   "confidence": number between 0 and 1
 }
 Rules:
+- direction is from the point of view of the person whose app screen this is, and must be backed by words printed on the receipt. directionEvidence is those exact words, quoted verbatim (for example "Debit alert", "You sent", "Credit alert", "You received"). Use "sent" ONLY when the receipt clearly shows money leaving that person's account, and quote the words that show it. Use "received" ONLY when it clearly shows money arriving, and quote them.
+- "Transfer successful", "Payment successful" or a plain transfer between two named people with no debit/credit wording proves nothing about direction: the same receipt means sent to one person and received by the other. Then direction is "unknown" and directionEvidence is null.
+- sender is who paid; recipient is who was paid. Copy the names as printed.
 - Read only what is clearly visible. Use null for anything blurry, missing or uncertain.
 - Do not assume a receipt proves settlement; report the status exactly as shown.
 - Ignore unrelated screen content, notifications and personal details not needed for a payment receipt.

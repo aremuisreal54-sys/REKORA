@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import dynamic from "next/dynamic";
 
 import {
   DEFAULT_ASSISTANT_SETTINGS,
@@ -16,19 +17,25 @@ import {
   type AssistantSettings,
 } from "@/lib/assistant-settings";
 import { useShakeAssist } from "@/lib/use-shake-assist";
-import {
-  PaymentCaptureSheet,
-  type PaymentCaptureInitialImage,
-} from "./payment-capture-sheet";
-import { VoiceAssistantSheet } from "./voice-assistant-sheet";
+import { SharedReceiptReceiver } from "./shared-receipt-receiver";
+
+// The two sheets are large and only used occasionally. They are mounted only
+// while open, so the public pages and everyday screens do not download them.
+const VoiceAssistantSheet = dynamic(
+  () => import("./voice-assistant-sheet").then((m) => m.VoiceAssistantSheet),
+  { ssr: false }
+);
+const PaymentCaptureSheet = dynamic(
+  () => import("./payment-capture-sheet").then((m) => m.PaymentCaptureSheet),
+  { ssr: false }
+);
 
 interface AssistantContextValue {
   settings: AssistantSettings;
   updateSettings: (patch: Partial<AssistantSettings>) => void;
   openVoiceAssistant: () => void;
-  openPaymentCapture: (options?: {
-    initialImage?: PaymentCaptureInitialImage | null;
-  }) => void;
+  /** Opens Smart Payment Capture, optionally with a screenshot to import. */
+  openPaymentCapture: (options?: { initialFile?: File | null }) => void;
   requestMotionPermission: () => Promise<boolean>;
   motionPermissionState: "unknown" | "granted" | "denied" | "unsupported";
 }
@@ -55,8 +62,8 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
-  const [initialImage, setInitialImage] =
-    useState<PaymentCaptureInitialImage | null>(null);
+  const [initialFile, setInitialFile] = useState<File | null>(null);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setSettings(loadAssistantSettings());
@@ -66,24 +73,33 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   const updateSettings = useCallback((patch: Partial<AssistantSettings>) => {
     setSettings((current) => {
       const next = { ...current, ...patch };
+      // Turning capture off also turns the shake shortcut off: never trigger
+      // a feature the owner has disabled.
+      if (patch.paymentCaptureEnabled === false) next.shakeAssistEnabled = false;
       saveAssistantSettings(next);
       return next;
     });
   }, []);
 
   const shake = useShakeAssist({
-    enabled: settingsLoaded && settings.shakeAssistEnabled && settings.paymentCaptureEnabled,
+    enabled:
+      settingsLoaded &&
+      settings.shakeAssistEnabled &&
+      settings.paymentCaptureEnabled,
     sensitivity: settings.shakeSensitivity,
+    // While a sheet is open the shake sensor stays off, so a shake that opened
+    // capture cannot immediately re-trigger it.
     active: voiceOpen || captureOpen,
     onShake: () => {
+      setInitialFile(null);
       setCaptureOpen(true);
     },
   });
 
   const openVoiceAssistant = useCallback(() => setVoiceOpen(true), []);
   const openPaymentCapture = useCallback(
-    (options?: { initialImage?: PaymentCaptureInitialImage | null }) => {
-      if (options?.initialImage) setInitialImage(options.initialImage);
+    (options?: { initialFile?: File | null }) => {
+      setInitialFile(options?.initialFile ?? null);
       setCaptureOpen(true);
     },
     []
@@ -112,57 +128,46 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
     <AssistantContext.Provider value={value}>
       {children}
 
-      <VoiceAssistantSheet
-        open={voiceOpen}
-        onClose={() => setVoiceOpen(false)}
-        settings={settings}
-        onEnableVoice={() => updateSettings({ voiceEnabled: true })}
+      <SharedReceiptReceiver
+        captureOpen={captureOpen}
+        onFile={(file) => {
+          setCaptureNotice(null);
+          setInitialFile(file);
+          setCaptureOpen(true);
+        }}
+        onNotice={(message) => {
+          setCaptureNotice(message);
+          setInitialFile(null);
+          setCaptureOpen(true);
+        }}
       />
 
-      <PaymentCaptureSheet
-        open={captureOpen}
-        onClose={() => {
-          setCaptureOpen(false);
-          setInitialImage(null);
-        }}
-        settings={settings}
-        onEnableCapture={() =>
-          updateSettings({ paymentCaptureEnabled: true })
-        }
-        initialImage={initialImage}
-        onInitialImageHandled={() => setInitialImage(null)}
-      />
+      {voiceOpen && (
+        <VoiceAssistantSheet
+          open={voiceOpen}
+          onClose={() => setVoiceOpen(false)}
+          settings={settings}
+          onEnableVoice={() => updateSettings({ voiceEnabled: true })}
+        />
+      )}
+
+      {captureOpen && (
+        <PaymentCaptureSheet
+          open={captureOpen}
+          onClose={() => {
+            setCaptureOpen(false);
+            setInitialFile(null);
+            setCaptureNotice(null);
+          }}
+          settings={settings}
+          onEnableCapture={() =>
+            updateSettings({ paymentCaptureEnabled: true })
+          }
+          initialFile={initialFile}
+          onInitialFileHandled={() => setInitialFile(null)}
+          notice={captureNotice}
+        />
+      )}
     </AssistantContext.Provider>
   );
-}
-
-/** Opens the capture sheet when a screenshot is shared to REKORA via the PWA share target. */
-export function CaptureHandoff() {
-  const { openPaymentCapture } = useAssistant();
-
-  useEffect(() => {
-    const token = new URLSearchParams(window.location.search).get("capture");
-    if (!token || !/^[a-f0-9-]{16,64}$/i.test(token)) return;
-    let active = true;
-    fetch(`/api/share-target?token=${encodeURIComponent(token)}`)
-      .then(async (response) => {
-        if (!response.ok) return;
-        const data = (await response.json()) as PaymentCaptureInitialImage;
-        if (active) openPaymentCapture({ initialImage: data });
-      })
-      .catch(() => {
-        // If the handoff expired, the user can import the screenshot manually.
-      })
-      .finally(() => {
-        // Clean the token from the address bar so a refresh doesn't retry.
-        const url = new URL(window.location.href);
-        url.searchParams.delete("capture");
-        window.history.replaceState(null, "", `${url.pathname}${url.search}`);
-      });
-    return () => {
-      active = false;
-    };
-  }, [openPaymentCapture]);
-
-  return null;
 }

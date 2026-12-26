@@ -22,12 +22,14 @@ import {
   applyVoiceFollowUpAnswer,
   buildVoiceFollowUp,
   completeSaleDraft,
+  pickOrderFromAnswer,
   type VoiceDraft,
 } from "@/lib/ai/voice-draft";
 import type { AssistantSettings } from "@/lib/assistant-settings";
 import { formatCalendarDate, getLagosTodayISO } from "@/lib/dates";
 import { formatKoboAsNaira, koboToNairaInputString, parseNairaInputToKobo } from "@/lib/money";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
+import { useVoiceRecorder } from "@/lib/use-voice-recorder";
 import type { PaymentMethod, SaleWithSummary } from "@/lib/types";
 
 type AssistantContext = Awaited<ReturnType<typeof getAssistantContextAction>>;
@@ -56,6 +58,7 @@ export function VoiceAssistantSheet({
 }) {
   const router = useRouter();
   const speech = useSpeechRecognition();
+  const recorder = useVoiceRecorder();
   const [phase, setPhase] = useState<Phase>("ready");
   const [messages, setMessages] = useState<
     Array<{ from: "assistant" | "user"; text: string }>
@@ -67,11 +70,19 @@ export function VoiceAssistantSheet({
   const [typedNote, setTypedNote] = useState("");
   const [answer, setAnswer] = useState("");
   const [candidateOrders, setCandidateOrders] = useState<CandidateOrder[]>([]);
+  // True when the spoken name fits no single open order: the order is then
+  // the owner's choice and never pre-selected.
+  const [orderNeedsChoice, setOrderNeedsChoice] = useState(false);
   const [selectedSaleId, setSelectedSaleId] = useState<string>("");
   const [savedSummary, setSavedSummary] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [duplicatePrompt, setDuplicatePrompt] = useState(false);
-  const [confirmDuplicate, setConfirmDuplicate] = useState(false);
+  // One idempotency key per draft, created when the review card appears and
+  // reused across retries so a flaky connection can never double-save.
+  const [clientRequestId, setClientRequestId] = useState<string>("");
+  // Fields the owner hand-edited: follow-up answers must not overwrite them.
+  const editedFieldsRef = useRef<Set<string>>(new Set());
+  const firstFieldRef = useRef<HTMLInputElement | null>(null);
 
   // Editable review fields (authoritative calculations happen below).
   const [customerName, setCustomerName] = useState("");
@@ -93,6 +104,7 @@ export function VoiceAssistantSheet({
 
   const reset = useCallback(() => {
     speech.cancel();
+    recorder.cancel();
     setPhase("ready");
     setMessages([]);
     setDraft(null);
@@ -102,11 +114,13 @@ export function VoiceAssistantSheet({
     setTypedNote("");
     setAnswer("");
     setCandidateOrders([]);
+    setOrderNeedsChoice(false);
     setSelectedSaleId("");
     setSavedSummary(null);
     setSaving(false);
     setDuplicatePrompt(false);
-    setConfirmDuplicate(false);
+    setClientRequestId("");
+    editedFieldsRef.current.clear();
     setCustomerName("");
     setItemDescription("");
     setQuantity("");
@@ -115,7 +129,7 @@ export function VoiceAssistantSheet({
     setMethod("transfer");
     setSaleDate(getLagosTodayISO());
     pendingRequestRef.current = null;
-  }, [speech.cancel]);
+  }, [speech.cancel, recorder.cancel]);
 
   useEffect(() => {
     if (!open) reset();
@@ -136,53 +150,69 @@ export function VoiceAssistantSheet({
   }, [open, onClose]);
 
   const populateReview = useCallback(
-    (next: VoiceDraft, orders: CandidateOrder[]) => {
+    (
+      next: VoiceDraft,
+      orders: CandidateOrder[],
+      options?: { initial?: boolean; autoSelectOrder?: boolean }
+    ) => {
+      const initial = options?.initial ?? false;
+      const autoSelect = options?.autoSelectOrder ?? !orderNeedsChoice;
+      if (initial) {
+        editedFieldsRef.current.clear();
+        setClientRequestId(newRequestId());
+      }
+      const keep = (field: string) => !initial && editedFieldsRef.current.has(field);
       setDraft(next);
-      setCustomerName(next.customerName ?? "");
-      setItemDescription(next.itemDescription ?? "");
-      setQuantity(next.quantity ? String(next.quantity) : "");
-      setTotalNaira(
-        next.totalKobo !== null ? koboToNairaInputString(next.totalKobo) : ""
-      );
-      setPaidNaira(
-        next.amountPaidKobo !== null
-          ? koboToNairaInputString(next.amountPaidKobo)
-          : ""
-      );
-      setMethod(next.paymentMethod ?? "transfer");
-      setSaleDate(next.saleDate || getLagosTodayISO());
+      if (!keep("customerName")) setCustomerName(next.customerName ?? "");
+      if (!keep("itemDescription")) setItemDescription(next.itemDescription ?? "");
+      if (!keep("quantity")) setQuantity(next.quantity ? String(next.quantity) : "");
+      if (!keep("totalNaira")) {
+        setTotalNaira(
+          next.totalKobo !== null ? koboToNairaInputString(next.totalKobo) : ""
+        );
+      }
+      if (!keep("paidNaira")) {
+        setPaidNaira(
+          next.amountPaidKobo !== null
+            ? koboToNairaInputString(next.amountPaidKobo)
+            : ""
+        );
+      }
+      if (!keep("method")) setMethod(next.paymentMethod ?? "transfer");
+      if (!keep("saleDate")) setSaleDate(next.saleDate || getLagosTodayISO());
       setCandidateOrders(orders);
-      setSelectedSaleId(orders.length === 1 ? orders[0]!.id : "");
+      // An order is pre-selected only when the owner chose it or exactly one
+      // open order carries the spoken name. Anything else is left to pick.
+      const chosen =
+        orders.find((order) => order.id === next.linkedSaleId) ??
+        (autoSelect ? orders[0] : undefined);
+      setSelectedSaleId(chosen?.id ?? "");
       setPhase("review");
     },
-    []
+    [orderNeedsChoice]
   );
 
-  const interpret = useCallback(
-    async (text: string) => {
-      const trimmed = text.trim();
-      if (!trimmed) {
-        setError("Speak or type what happened, then tap Understand.");
-        return;
-      }
+  const runInterpretation = useCallback(
+    async (payload: Record<string, unknown>, displayText: string) => {
       const requestId = newRequestId();
       pendingRequestRef.current = requestId;
       setError(null);
       setWarning(null);
       setPhase("interpreting");
-      setMessages((prev) => [...prev, { from: "user", text: trimmed }]);
+      setMessages((prev) => [...prev, { from: "user", text: displayText }]);
       setTypedNote("");
 
       try {
         const response = await fetch("/api/ai/interpret-voice", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ transcript: trimmed }),
+          body: JSON.stringify(payload),
         });
         const data = (await response.json()) as {
           draft?: VoiceDraft;
           followUp?: string | null;
           candidateOrders?: CandidateOrder[];
+          orderNeedsChoice?: boolean;
           warning?: string | null;
           error?: string;
         };
@@ -192,8 +222,11 @@ export function VoiceAssistantSheet({
         }
         setWarning(data.warning ?? null);
         const nextFollowUp = data.followUp ?? null;
+        const nextOrders = data.candidateOrders ?? [];
+        const needsChoice = data.orderNeedsChoice ?? nextOrders.length !== 1;
         setFollowUp(nextFollowUp);
-        setCandidateOrders(data.candidateOrders ?? []);
+        setCandidateOrders(nextOrders);
+        setOrderNeedsChoice(needsChoice);
         setDraft(data.draft);
 
         if (nextFollowUp) {
@@ -203,7 +236,10 @@ export function VoiceAssistantSheet({
             { from: "assistant", text: nextFollowUp },
           ]);
         } else {
-          populateReview(data.draft, data.candidateOrders ?? []);
+          populateReview(data.draft, nextOrders, {
+            initial: true,
+            autoSelectOrder: !needsChoice,
+          });
         }
       } catch (err) {
         if (pendingRequestRef.current !== requestId) return;
@@ -216,6 +252,28 @@ export function VoiceAssistantSheet({
     [populateReview]
   );
 
+  const interpret = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) {
+        setError("Speak or type what happened, then tap Understand.");
+        return;
+      }
+      void runInterpretation({ transcript: trimmed }, trimmed);
+    },
+    [runInterpretation]
+  );
+
+  const interpretAudio = useCallback(
+    (base64: string, mimeType: string) => {
+      void runInterpretation(
+        { audioBase64: base64, mimeType },
+        "(recorded voice note)"
+      );
+    },
+    [runInterpretation]
+  );
+
   const handleStartListening = () => {
     setError(null);
     setPhase("ready");
@@ -224,14 +282,49 @@ export function VoiceAssistantSheet({
 
   const handleStopAndInterpret = () => {
     speech.stop();
-    const text = [speech.transcript, speech.interimTranscript]
-      .join(" ")
-      .trim();
-    if (!text) {
-      setError("I didn't catch that. Please speak again or type your note.");
+    void (async () => {
+      const text = await speech.collectFinal();
+      if (!text) {
+        setError("I didn't catch that. Please speak again or type your note.");
+        return;
+      }
+      interpret(text);
+    })();
+  };
+
+  const handleRecorderToggle = () => {
+    if (recorder.status === "recording") {
+      void (async () => {
+        const audio = await recorder.stop();
+        if (!audio) {
+          setError("I didn't catch that. Please try again or type your note.");
+          return;
+        }
+        interpretAudio(audio.base64, audio.mimeType);
+      })();
       return;
     }
-    void interpret(text);
+    void recorder.start();
+  };
+
+  // The owner chose the order themselves. That settles "which order?" for
+  // good, and the customer shown follows the chosen order.
+  const pickOrder = (order: CandidateOrder, base: VoiceDraft) => {
+    const withOrder: VoiceDraft = {
+      ...base,
+      linkedSaleId: order.id,
+      customerName: order.customerName,
+    };
+    const remaining = buildVoiceFollowUp(withOrder, [order]);
+    setOrderNeedsChoice(false);
+    if (remaining) {
+      setDraft(withOrder);
+      setFollowUp(remaining);
+      setMessages((prev) => [...prev, { from: "assistant", text: remaining }]);
+      return;
+    }
+    populateReview(withOrder, candidateOrders);
+    setSelectedSaleId(order.id);
   };
 
   const handleFollowUpSubmit = (rawText?: string) => {
@@ -240,6 +333,25 @@ export function VoiceAssistantSheet({
     setAnswer("");
     setMessages((prev) => [...prev, { from: "user", text }]);
     const updated = applyVoiceFollowUpAnswer(draft, text);
+
+    // An order question (several orders, an unknown name, or "who paid?") can
+    // be answered by describing one order ("the shoes one").
+    const askingForOrder =
+      draft.intent === "payment_received" &&
+      orderNeedsChoice &&
+      /which order|couldn't find an open order|who made this payment/i.test(
+        followUp ?? ""
+      );
+    if (askingForOrder) {
+      const match = pickOrderFromAnswer(candidateOrders, text);
+      const picked =
+        match && candidateOrders.find((order) => order.id === match.id);
+      if (picked) {
+        pickOrder(picked, updated);
+        return;
+      }
+    }
+
     const nextFollowUp = buildVoiceFollowUp(updated, candidateOrders);
     setDraft(updated);
     setFollowUp(nextFollowUp);
@@ -252,6 +364,23 @@ export function VoiceAssistantSheet({
     } else {
       populateReview(updated, candidateOrders);
     }
+  };
+
+  const handleFollowUpMicToggle = () => {
+    if (speech.status === "listening") {
+      speech.stop();
+      void (async () => {
+        const text = await speech.collectFinal();
+        if (!text) {
+          setError("I didn't catch that. Please speak again or type your answer.");
+          return;
+        }
+        handleFollowUpSubmit(text);
+      })();
+      return;
+    }
+    setError(null);
+    speech.start();
   };
 
   const parsedTotalKobo =
@@ -289,11 +418,11 @@ export function VoiceAssistantSheet({
     return null;
   }, [draft, itemDescription, parsedPaidKobo, parsedTotalKobo, selectedSaleId]);
 
-  const handleConfirmSave = async () => {
+  const handleConfirmSave = async (forceDuplicate = false) => {
     if (!draft || reviewBlockingError || saving) return;
     setSaving(true);
     setError(null);
-    const clientRequestId = newRequestId();
+    const requestId = clientRequestId || newRequestId();
 
     try {
       if (draft.intent === "payment_received") {
@@ -302,16 +431,17 @@ export function VoiceAssistantSheet({
           amountKobo: parsedPaidKobo!,
           paidOn: saleDate,
           method,
-          note: draft.notes.length ? draft.notes.join("; ") : null,
-          clientRequestId,
+          // AI notes are advisory only; nothing the model produced is persisted.
+          note: null,
+          clientRequestId: requestId,
         });
         if (!result.ok) {
           setError(result.error);
           return;
         }
         setSavedSummary(
-          `Recorded ${formatKoboAsNaira(parsedPaidKobo!)} received from ${
-            customerName.trim() || "customer"
+          `Recorded ${formatKoboAsNaira(parsedPaidKobo!)} received for ${
+            result.data.customer_name
           }. Remaining on this order: ${formatKoboAsNaira(
             result.data.balance_kobo
           )}.`
@@ -327,11 +457,12 @@ export function VoiceAssistantSheet({
           totalKobo: parsedTotalKobo!,
           saleDate,
           dueDate: null,
-          note: draft.notes.length ? draft.notes.join("; ") : null,
+          // AI notes are advisory only; nothing the model produced is persisted.
+          note: null,
           firstPaymentKobo: parsedPaidKobo ?? 0,
           firstPaymentMethod: method,
-          clientRequestId,
-          confirmDuplicate,
+          clientRequestId: requestId,
+          confirmDuplicate: forceDuplicate,
         });
         if (!result.ok) {
           if (result.code === "DUPLICATE_WARNING") {
@@ -355,7 +486,7 @@ export function VoiceAssistantSheet({
     } catch {
       try {
         const recovered = await import("@/app/actions").then((m) =>
-          m.findSaleByRequestIdAction(clientRequestId)
+          m.findSaleByRequestIdAction(requestId)
         );
         if (recovered) {
           setSavedSummary("Your transaction was saved.");
@@ -375,7 +506,7 @@ export function VoiceAssistantSheet({
   if (!open) return null;
 
   const voiceLabel =
-    speech.status === "listening"
+    speech.status === "listening" || recorder.status === "recording"
       ? "Listening... tap to stop"
       : "Tap to speak";
 
@@ -526,21 +657,18 @@ export function VoiceAssistantSheet({
                   </p>
 
                   {draft?.intent === "payment_received" &&
-                    followUp?.includes("Which order") &&
-                    candidateOrders.length > 1 && (
+                    orderNeedsChoice &&
+                    candidateOrders.length > 0 && (
                       <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                          Or choose an open order
+                        </p>
                         {candidateOrders.map((order) => (
                           <button
                             key={order.id}
                             type="button"
                             onClick={() => {
-                              setSelectedSaleId(order.id);
-                              const updated: VoiceDraft = {
-                                ...draft,
-                                linkedSaleId: order.id,
-                                paymentMethod: draft.paymentMethod ?? "transfer",
-                              };
-                              populateReview(updated, candidateOrders);
+                              if (draft) pickOrder(order, draft);
                             }}
                             className="flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-white px-3 py-2.5 text-left text-xs hover:border-forest"
                           >
@@ -583,9 +711,27 @@ export function VoiceAssistantSheet({
                       Send
                     </button>
                   </div>
-                  <p className="text-[11px] text-muted">
-                    You can also answer with your microphone from the Ready screen.
-                  </p>
+                  {speech.supported && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleFollowUpMicToggle}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                          speech.status === "listening"
+                            ? "bg-rose-500 text-white"
+                            : "border border-border bg-white text-forest hover:bg-mint-soft"
+                        }`}
+                      >
+                        <Mic className="h-3.5 w-3.5" />
+                        {speech.status === "listening"
+                          ? "Stop & answer"
+                          : "Answer by voice"}
+                      </button>
+                      <span className="text-[11px] text-muted">
+                        Speak your answer, then tap stop.
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -605,22 +751,37 @@ export function VoiceAssistantSheet({
                     <button
                       type="button"
                       onClick={() => {
-                        setPhase("clarifying");
-                        setFollowUp("What would you like to change?");
+                        // Every field on the card is already editable; "Edit
+                        // details" simply takes the owner to the first one.
+                        firstFieldRef.current?.focus();
                       }}
                       className="text-xs font-semibold text-forest hover:underline"
                     >
                       Edit details
                     </button>
                   </div>
+                  <p className="-mt-1 text-[11px] text-muted">
+                    Tap any box to correct it. Outstanding balance is recalculated
+                    from the total and amount paid.
+                  </p>
+
+                  {draft.notes.length > 0 && (
+                    <p className="rounded-xl bg-[#f8fbf9] px-3 py-2 text-[11px] leading-relaxed text-muted">
+                      From your note: {draft.notes.join(" · ")} (not saved)
+                    </p>
+                  )}
 
                   <div className="space-y-3">
                     <label className="block text-xs font-semibold text-charcoal">
                       Customer
                       <input
+                        ref={firstFieldRef}
                         type="text"
                         value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
+                        onChange={(e) => {
+                          editedFieldsRef.current.add("customerName");
+                          setCustomerName(e.target.value);
+                        }}
                         placeholder="Walk-in customer"
                         className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                       />
@@ -634,7 +795,10 @@ export function VoiceAssistantSheet({
                             <input
                               type="text"
                               value={itemDescription}
-                              onChange={(e) => setItemDescription(e.target.value)}
+                              onChange={(e) => {
+                                editedFieldsRef.current.add("itemDescription");
+                                setItemDescription(e.target.value);
+                              }}
                               placeholder="What was sold?"
                               className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                             />
@@ -646,7 +810,10 @@ export function VoiceAssistantSheet({
                               min={1}
                               max={999}
                               value={quantity}
-                              onChange={(e) => setQuantity(e.target.value)}
+                              onChange={(e) => {
+                                editedFieldsRef.current.add("quantity");
+                                setQuantity(e.target.value);
+                              }}
                               className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                             />
                           </label>
@@ -657,7 +824,10 @@ export function VoiceAssistantSheet({
                             type="text"
                             inputMode="numeric"
                             value={totalNaira}
-                            onChange={(e) => setTotalNaira(e.target.value)}
+                            onChange={(e) => {
+                              editedFieldsRef.current.add("totalNaira");
+                              setTotalNaira(e.target.value);
+                            }}
                             placeholder="0"
                             className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                           />
@@ -668,16 +838,35 @@ export function VoiceAssistantSheet({
                         <p className="text-xs font-semibold text-charcoal">
                           Apply payment to an open order
                         </p>
+                        {orderNeedsChoice && candidateOrders.length > 1 ? (
+                          <p className="text-[11px] leading-relaxed text-muted">
+                            No single order matches the name you gave, so none
+                            is selected. Pick the right one.
+                          </p>
+                        ) : candidateOrders.length > 1 ? (
+                          <p className="text-[11px] leading-relaxed text-muted">
+                            Selected because the name matches. Tap another order
+                            if this payment belongs there instead.
+                          </p>
+                        ) : null}
                         {candidateOrders.length === 0 ? (
                           <p className="rounded-xl bg-cream px-3 py-2.5 text-xs text-charcoal">
-                            No open order found for this customer. Record the order first, then apply the payment.
+                            There are no open orders to apply this payment to.
+                            Record the sale first, then apply the payment.
                           </p>
                         ) : (
                           candidateOrders.map((order) => (
                             <button
                               key={order.id}
                               type="button"
-                              onClick={() => setSelectedSaleId(order.id)}
+                              onClick={() => {
+                                setSelectedSaleId(order.id);
+                                // The order decides whose payment this is,
+                                // unless the owner typed over the name.
+                                if (!editedFieldsRef.current.has("customerName")) {
+                                  setCustomerName(order.customerName);
+                                }
+                              }}
                               className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left text-xs transition ${
                                 selectedSaleId === order.id
                                   ? "border-forest bg-mint-soft"
@@ -709,7 +898,10 @@ export function VoiceAssistantSheet({
                         type="text"
                         inputMode="numeric"
                         value={paidNaira}
-                        onChange={(e) => setPaidNaira(e.target.value)}
+                        onChange={(e) => {
+                          editedFieldsRef.current.add("paidNaira");
+                          setPaidNaira(e.target.value);
+                        }}
                         placeholder="0"
                         className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                       />
@@ -720,7 +912,10 @@ export function VoiceAssistantSheet({
                         Payment method
                         <select
                           value={method}
-                          onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+                          onChange={(e) => {
+                            editedFieldsRef.current.add("method");
+                            setMethod(e.target.value as PaymentMethod);
+                          }}
                           className="mt-1 w-full rounded-xl border border-border bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                         >
                           {METHODS.map((m) => (
@@ -735,7 +930,10 @@ export function VoiceAssistantSheet({
                         <input
                           type="date"
                           value={saleDate}
-                          onChange={(e) => setSaleDate(e.target.value)}
+                          onChange={(e) => {
+                            editedFieldsRef.current.add("saleDate");
+                            setSaleDate(e.target.value);
+                          }}
                           className="mt-1 w-full rounded-xl border border-border px-3 py-2.5 text-sm font-normal outline-none focus:border-forest"
                         />
                       </label>
@@ -785,8 +983,7 @@ export function VoiceAssistantSheet({
                           disabled={saving}
                           onClick={() => {
                             setDuplicatePrompt(false);
-                            setConfirmDuplicate(true);
-                            void handleConfirmSave();
+                            void handleConfirmSave(true);
                           }}
                           className="rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white"
                         >
@@ -852,24 +1049,27 @@ export function VoiceAssistantSheet({
 
               <div className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-[#f8fbf9] px-4 py-6">
                 <div className="relative flex h-24 w-24 items-center justify-center">
-                  {speech.status === "listening" && (
+                  {(speech.status === "listening" ||
+                    recorder.status === "recording") && (
                     <span className="absolute inset-0 animate-ping rounded-full bg-forest/15" />
                   )}
                   <button
                     type="button"
                     onClick={
-                      speech.status === "listening"
-                        ? handleStopAndInterpret
-                        : handleStartListening
+                      speech.supported
+                        ? speech.status === "listening"
+                          ? handleStopAndInterpret
+                          : handleStartListening
+                        : handleRecorderToggle
                     }
                     aria-label={voiceLabel}
                     className={`relative flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition active:scale-95 ${
-                      speech.status === "listening"
+                      speech.status === "listening" || recorder.status === "recording"
                         ? "bg-rose-500"
                         : "bg-forest hover:bg-forest-dark"
                     }`}
                   >
-                    {speech.status === "listening" ? (
+                    {speech.status === "listening" || recorder.status === "recording" ? (
                       <Square className="h-7 w-7 fill-current" />
                     ) : (
                       <Mic className="h-8 w-8" />
@@ -877,15 +1077,20 @@ export function VoiceAssistantSheet({
                   </button>
                 </div>
                 <p className="text-sm font-bold text-charcoal">
-                  {speech.status === "listening"
+                  {speech.status === "listening" || recorder.status === "recording"
                     ? "Listening... tap when you're done"
-                    : speech.status === "error"
+                    : speech.status === "error" || recorder.status === "error"
                     ? "Microphone needs attention"
                     : "Tap the mic and speak naturally"}
                 </p>
-                {!speech.supported && (
+                {recorder.error && (
+                  <p className="text-center text-[11px] font-medium leading-relaxed text-rose-800">
+                    {recorder.error}
+                  </p>
+                )}
+                {!speech.supported && !recorder.supported && (
                   <p className="text-center text-[11px] leading-relaxed text-muted">
-                    Live speech isn&apos;t available in this browser. Type what
+                    Voice capture isn&apos;t available in this browser. Type what
                     you said below — we&apos;ll interpret it the same way.
                   </p>
                 )}

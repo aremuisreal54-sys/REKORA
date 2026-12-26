@@ -10,17 +10,18 @@ import {
   correctSale,
   createSale,
   deletePaymentEvidence,
+  findEvidenceDuplicate,
   findPaymentByRequestId,
   findSaleByRequestId,
   getCustomerDetail,
   getRecentItemSuggestions,
   listOwing,
   listPaymentEvidence,
+  listRefundableSales,
+  recordPaymentWithEvidence,
   reversePayment,
-  savePaymentEvidence,
   searchCustomers,
   updateBusinessName,
-  updatePaymentEvidence,
 } from "@/lib/data/repository";
 import { DEFAULT_DEMO_OWNER_ID } from "@/lib/data/demo-store";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -28,11 +29,14 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type {
   ActionResult,
   AddPaymentInput,
+  AssistantOpenSale,
   Business,
   CancelSaleInput,
+  CapturedPaymentResult,
   CorrectSaleInput,
   CreateSaleInput,
   CustomerWithSummary,
+  PaymentEvidenceInput,
   PaymentEvidenceRecord,
   SaleWithSummary,
 } from "@/lib/types";
@@ -184,19 +188,11 @@ export async function findPaymentByRequestIdAction(
 /** Context for AI voice interpretation and payment-to-order matching. */
 export async function getAssistantContextAction(): Promise<{
   customers: string[];
-  openSales: Array<{
-    id: string;
-    customerName: string;
-    description: string;
-    balanceKobo: number;
-    saleDate: string;
-  }>;
-  evidence: PaymentEvidenceRecord[];
+  openSales: AssistantOpenSale[];
 }> {
-  const [customers, owing, evidence] = await Promise.all([
+  const [customers, owing] = await Promise.all([
     searchCustomers("", 30),
     listOwing("biggest"),
-    listPaymentEvidence(),
   ]);
 
   return {
@@ -208,34 +204,46 @@ export async function getAssistantContextAction(): Promise<{
       balanceKobo: Number(sale.balance_kobo),
       saleDate: sale.sale_date,
     })),
-    evidence,
   };
 }
 
-export async function savePaymentEvidenceAction(input: {
-  imageHash: string;
-  mimeType: "image/jpeg" | "image/png" | "image/webp";
-  extracted: Record<string, unknown>;
-  reference: string | null;
-  amountKobo: number | null;
-  status?: "draft" | "confirmed" | "discarded" | "deleted";
-}): Promise<ActionResult<PaymentEvidenceRecord>> {
-  const result = await savePaymentEvidence({
-    ...input,
-    status: input.status ?? "draft",
-  });
-  if (result.ok) revalidatePath("/");
-  return result;
+/** Sales that already have money paid, for refund (money out) capture. */
+export async function listRefundableSalesAction(
+  query = "",
+  limit = 20
+): Promise<SaleWithSummary[]> {
+  return listRefundableSales(query, limit);
 }
 
-export async function updatePaymentEvidenceAction(input: {
-  id: string;
-  status: "draft" | "confirmed" | "discarded" | "deleted";
-  paymentId?: string | null;
-}): Promise<ActionResult<PaymentEvidenceRecord>> {
-  const result = await updatePaymentEvidence(input);
+/** Confirmed receipt evidence for Help > Voice & smart payment capture. */
+export async function listPaymentEvidenceAction(): Promise<
+  PaymentEvidenceRecord[]
+> {
+  return listPaymentEvidence();
+}
+
+/** Server-side check that a receipt (or its reference) was not already recorded. */
+export async function checkReceiptDuplicateAction(input: {
+  imageHash?: string | null;
+  reference?: string | null;
+  amountKobo?: number | null;
+}): Promise<{ duplicate: string | null }> {
+  return { duplicate: await findEvidenceDuplicate(input) };
+}
+
+/**
+ * Saves a payment or refund the owner confirmed from a receipt, together with
+ * its evidence. One round trip, so the duplicate check and the claim cannot be
+ * skipped by the client. Nothing is written unless this call succeeds.
+ */
+export async function recordCapturedPaymentAction(
+  input: AddPaymentInput & { evidence?: PaymentEvidenceInput | null }
+): Promise<CapturedPaymentResult> {
+  const result = await recordPaymentWithEvidence(input);
   if (result.ok) {
     revalidatePath("/");
+    revalidatePath("/owing");
+    revalidatePath("/sales");
     revalidatePath("/help");
   }
   return result;
@@ -245,10 +253,7 @@ export async function deletePaymentEvidenceAction(
   id: string
 ): Promise<boolean> {
   const removed = await deletePaymentEvidence(id);
-  if (removed) {
-    revalidatePath("/");
-    revalidatePath("/help");
-  }
+  if (removed) revalidatePath("/help");
   return removed;
 }
 

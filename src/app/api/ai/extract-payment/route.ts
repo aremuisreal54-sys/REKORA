@@ -2,23 +2,24 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { authorizeAiRequest } from "@/lib/ai/auth";
 import { extractPaymentWithGemini, isGoogleAiConfigured } from "@/lib/ai/gemini";
-import {
-  detectDuplicatePaymentEvidence,
-  paymentEvidenceToExtraction,
-  type PaymentExtraction,
-} from "@/lib/ai/payment-draft";
 import { getLagosTodayISO } from "@/lib/dates";
-import { listPaymentEvidence, savePaymentEvidence } from "@/lib/data/repository";
 import { reportError } from "@/lib/monitoring";
 
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const MAX_BASE64_LENGTH = 6 * 1024 * 1024; // ~4.5 MB of image bytes
+const MAX_BASE64_LENGTH = 3 * 1024 * 1024; // ~2.2 MB of image bytes
 
 interface ExtractPaymentBody {
   imageBase64?: unknown;
   mimeType?: unknown;
 }
 
+/**
+ * Reads the payment details from a receipt screenshot the owner chose.
+ * Extraction only: nothing is written to the database here. The server
+ * computes the image fingerprint so clients cannot bypass duplicate detection,
+ * and evidence is only stored after the owner confirms the payment
+ * (recordCapturedPaymentAction).
+ */
 export async function POST(request: Request) {
   let auth: Awaited<ReturnType<typeof authorizeAiRequest>>;
   try {
@@ -51,7 +52,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
 
-  const mimeType = typeof body.mimeType === "string" ? body.mimeType.toLowerCase() : "";
+  const mimeType =
+    typeof body.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "";
   if (!ALLOWED_MIME_TYPES.has(mimeType)) {
     return NextResponse.json(
       { error: "Please choose a JPEG, PNG or WebP screenshot." },
@@ -63,36 +65,31 @@ export async function POST(request: Request) {
     typeof body.imageBase64 === "string"
       ? body.imageBase64.replace(/\s+/g, "")
       : "";
-  if (!rawBase64 || rawBase64.length > MAX_BASE64_LENGTH) {
-    return NextResponse.json(
-      { error: "Please choose a smaller screenshot (under 4.5 MB)." },
-      { status: 400 }
-    );
-  }
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64)) {
+  if (!rawBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64)) {
     return NextResponse.json(
       { error: "That image could not be read. Please try another screenshot." },
       { status: 400 }
     );
   }
+  if (rawBase64.length > MAX_BASE64_LENGTH) {
+    return NextResponse.json(
+      { error: "That screenshot is too large. Please choose a smaller image." },
+      { status: 413 }
+    );
+  }
 
   // Server-computed fingerprint: clients cannot bypass duplicate detection.
   const bytes = Buffer.from(rawBase64, "base64");
-  if (bytes.length === 0 || bytes.length > 4.5 * 1024 * 1024) {
+  if (bytes.length === 0) {
     return NextResponse.json(
-      { error: "Please choose a smaller screenshot (under 4.5 MB)." },
+      { error: "That image could not be read. Please try another screenshot." },
       { status: 400 }
     );
   }
   const imageHash = crypto.createHash("sha256").update(bytes).digest("hex");
 
-  let extraction: PaymentExtraction;
-  let duplicate: string | null;
-  let evidenceId: string | null = null;
-
   try {
-    const existing = (await listPaymentEvidence()).map(paymentEvidenceToExtraction);
-    extraction = {
+    const extraction = {
       ...(await extractPaymentWithGemini({
         imageBase64: rawBase64,
         mimeType,
@@ -100,36 +97,15 @@ export async function POST(request: Request) {
       })),
       imageHash,
     };
-    duplicate = detectDuplicatePaymentEvidence(extraction, existing);
-
-    if (!duplicate) {
-      const saved = await savePaymentEvidence({
-        imageHash,
-        mimeType: mimeType as "image/jpeg" | "image/png" | "image/webp",
-        extracted: extraction as unknown as Record<string, unknown>,
-        reference: extraction.reference,
-        amountKobo: extraction.amountKobo,
-        status: "draft",
-      });
-      if (saved.ok) evidenceId = saved.data.id;
-      else if (saved.code === "DUPLICATE_WARNING") {
-        duplicate = saved.error;
-      } else {
-        throw new Error(saved.error);
-      }
-    }
+    return NextResponse.json({ extraction });
   } catch (error) {
     reportError(error, { source: "ai-payment-extract" });
     return NextResponse.json(
       {
         error:
-          error instanceof Error && /configured|AI|HTTP|timeout/i.test(error.message)
-            ? error.message
-            : "We couldn't read that screenshot. Please try a clearer image or enter the details manually.",
+          "We couldn't read that screenshot. Please try a clearer image, or enter the details yourself.",
       },
       { status: 502 }
     );
   }
-
-  return NextResponse.json({ extraction, duplicate, evidenceId });
 }

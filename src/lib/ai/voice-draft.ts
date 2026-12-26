@@ -488,6 +488,22 @@ export function completeSaleDraft(draft: VoiceDraft): string | null {
 }
 
 /**
+ * How a spoken customer name relates to an order's customer name. Only an
+ * "exact" match is one REKORA may act on; a "partial" one ("John" for
+ * "John Okafor", or "Ada" for "Adaeze") is offered, never chosen.
+ */
+export function matchCustomerName(
+  spoken: string,
+  customerName: string
+): "exact" | "partial" | "none" {
+  const a = spoken.trim().toLowerCase();
+  const b = customerName.trim().toLowerCase();
+  if (!a || !b || a === "walk-in customer") return "none";
+  if (a === b) return "exact";
+  return a.includes(b) || b.includes(a) ? "partial" : "none";
+}
+
+/**
  * Conversational follow-up generator. Asks only for missing or ambiguous details,
  * and never guesses which open order a payment belongs to.
  */
@@ -506,16 +522,17 @@ export function buildVoiceFollowUp(
     if (!draft.customerName) {
       return "Who made this payment?";
     }
-    const customerOrders = outstandingOrders.filter(
-      (sale) =>
-        sale.customerName.trim().toLowerCase() ===
-        draft.customerName!.trim().toLowerCase()
-    );
-    if (customerOrders.length > 1) {
-      return `${draft.customerName} has ${customerOrders.length} open orders. Which order should I apply this payment to?`;
-    }
-    if (customerOrders.length === 0) {
-      return `I couldn't find an open order for ${draft.customerName}. Please choose an existing sale, or record the order first.`;
+    // Once the owner has chosen the order, that settles it for good.
+    if (!draft.linkedSaleId) {
+      const customerOrders = outstandingOrders.filter(
+        (sale) => matchCustomerName(draft.customerName!, sale.customerName) === "exact"
+      );
+      if (customerOrders.length > 1) {
+        return `${draft.customerName} has ${customerOrders.length} open orders. Which order should I apply this payment to?`;
+      }
+      if (customerOrders.length === 0) {
+        return `I couldn't find an open order for ${draft.customerName}. Please choose an existing sale, or record the order first.`;
+      }
     }
     if (!draft.paymentMethod) {
       return "Was the payment made by transfer or cash?";
@@ -608,4 +625,34 @@ export function applyVoiceFollowUpAnswer(
   }
 
   return next;
+}
+
+/**
+ * Resolves a spoken/typed answer to "Which order should I apply this payment
+ * to?". Returns the single order the answer clearly describes, or null when
+ * nothing matches or two orders match equally well (never guess).
+ */
+export function pickOrderFromAnswer(
+  orders: ReadonlyArray<{ id: string; customerName: string; description: string }>,
+  answer: string
+): { id: string } | null {
+  const words = answer
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 2);
+  if (!words.length || !orders.length) return null;
+
+  const scored = orders
+    .map((order) => ({
+      id: order.id,
+      score: words.filter((word) =>
+        `${order.customerName} ${order.description}`.toLowerCase().includes(word)
+      ).length,
+    }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (!scored.length) return null;
+  if (scored.length > 1 && scored[0]!.score === scored[1]!.score) return null;
+  return { id: scored[0]!.id };
 }

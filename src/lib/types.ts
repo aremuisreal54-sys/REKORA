@@ -1,22 +1,48 @@
-export type PaymentEvidenceStatus =
-  | "draft"
-  | "confirmed"
-  | "discarded"
-  | "deleted";
+export type PaymentDirection = "received" | "sent" | "unknown";
+export type PaymentEvidenceMimeType = "image/jpeg" | "image/png" | "image/webp";
 
+/**
+ * Confirmed receipt evidence: a screenshot fingerprint plus the fields the
+ * owner confirmed, linked to the payment it produced. Raw images are never
+ * stored. A row with `payment_id` null is a short-lived claim (see migration
+ * 0005), not confirmed evidence.
+ */
 export interface PaymentEvidenceRecord {
   id: string;
   business_id: string;
   created_by: string | null;
   image_hash: string;
-  mime_type: "image/jpeg" | "image/png" | "image/webp";
+  mime_type: PaymentEvidenceMimeType;
   extracted: Record<string, unknown>;
   reference: string | null;
+  direction: PaymentDirection | null;
+  provider: string | null;
   amount_kobo: number | null;
-  status: PaymentEvidenceStatus;
+  paid_on: string | null; // YYYY-MM-DD
+  claim_request_id: string | null;
   payment_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PaymentEvidenceInput {
+  imageHash: string;
+  mimeType: PaymentEvidenceMimeType;
+  extracted: Record<string, unknown>;
+  reference: string | null;
+  direction: PaymentDirection | null;
+  provider: string | null;
+  amountKobo: number | null;
+  paidOn: string | null;
+}
+
+/** An open order the assistant can apply a payment or refund to. */
+export interface AssistantOpenSale {
+  id: string;
+  customerName: string;
+  description: string;
+  balanceKobo: number;
+  saleDate: string;
 }
 
 export type PaymentMethod = "transfer" | "cash" | "other";
@@ -166,3 +192,13 @@ export type ActionResult<T> =
         | "CONFLICT"
         | "LIMIT_REACHED";
     };
+
+/** Result of saving a payment (or refund) together with its receipt evidence. */
+export type CapturedPaymentResult =
+  | { ok: true; data: SaleWithSummary; evidenceLinked: boolean }
+  | Extract<ActionResult<SaleWithSummary>, { ok: false }>;
+
+/** Result of taking the evidence row for a screenshot before recording a payment. */
+export type EvidenceClaimResult =
+  | { ok: true; data: PaymentEvidenceRecord; created: boolean }
+  | Extract<ActionResult<PaymentEvidenceRecord>, { ok: false }>;

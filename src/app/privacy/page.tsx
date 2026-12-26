@@ -89,6 +89,42 @@ export default function PrivacyPage() {
           </p>
         </section>
 
+        <section className="space-y-3 rounded-2xl border border-border bg-white p-5">
+          <h2 className="font-heading text-base font-bold text-charcoal">
+            Voice assistant, receipt capture and shake
+          </h2>
+          <p className="text-sm leading-relaxed text-charcoal">
+            These features are off until you turn them on in Help.
+          </p>
+          <ul className="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-charcoal">
+            <li>
+              <strong>Voice.</strong> The microphone is used only while you are
+              recording. Your voice note is transcribed and interpreted by
+              Google&apos;s AI (Gemini) to prepare a draft. REKORA does not store
+              the recording, and nothing is saved until you confirm it.
+            </li>
+            <li>
+              <strong>Receipt capture.</strong> A payment screenshot you choose is
+              shrunk on your phone and sent to Google&apos;s AI to read the
+              amount, date and reference. REKORA does not store the picture. After
+              you confirm the payment, REKORA keeps only a fingerprint of the
+              picture and the details you confirmed, so the same receipt is not
+              recorded twice. You can delete those details in Help.
+            </li>
+            <li>
+              <strong>What is not sent.</strong> Your customer list and order
+              history are never sent to the AI. REKORA matches names against your
+              own records itself.
+            </li>
+            <li>
+              <strong>Shake.</strong> If you turn it on, motion is read on your
+              phone only while REKORA is open on screen, to open receipt import.
+              It is never stored or sent anywhere. REKORA cannot detect shakes in
+              other apps or capture another app&apos;s screen.
+            </li>
+          </ul>
+        </section>
+
         <section className="space-y-2 rounded-2xl border border-border bg-white p-5">
           <h2 className="font-heading text-base font-bold text-charcoal">
             Questions or requests

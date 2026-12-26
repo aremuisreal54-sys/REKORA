@@ -44,6 +44,16 @@ before you confirm, and refreshes the totals behind the sheet the moment a sale
 is saved. Close it with the X, the backdrop, or the Escape key. The
 `/sales/new` page still works as a direct-link fallback.
 
+## Voice assistant and smart payment capture
+
+Both are optional and off until you turn them on under **Help → Voice & smart payment capture**. Each asks for your consent first.
+
+- **Voice:** tap the mic in the app header (or **Speak a sale** on Home) and say what happened, for example *"I sold three shirts for forty-five thousand naira. The customer paid thirty thousand by transfer."* REKORA asks about anything missing, shows an editable draft, and saves only after you confirm. Browsers without live speech support record a short clip instead, and you can always type.
+- **Receipt capture:** choose a payment screenshot, or on an installed Android app share it to REKORA. REKORA reads the amount, date and reference, and you confirm it as money received or money you sent (a refund). A receipt that only says "Transfer successful" doesn't say which side you were on, so REKORA asks you to choose and never decides for you. The same receipt cannot be recorded twice.
+- **Shake (optional):** with REKORA open on screen, shake your phone to open receipt import.
+
+These need `GOOGLE_API_KEY` (server-only). A web app cannot capture another app's screen or detect shakes while another app is open; iPhone users import from the gallery. Payment capture also needs migrations `0004` and `0005`. See [docs/PRIVACY-AND-RETENTION.md](docs/PRIVACY-AND-RETENTION.md).
+
 ## App lock, error reporting and privacy
 
 - **App lock:** turn it on under Help. A 4–6 digit PIN locks REKORA on a new tab
@@ -70,10 +80,12 @@ Set either variable in `.env.local` to tighten or relax a limit. When a limit is
 ## Verification
 
 ```bash
-npm test -- --run   # Domain & money calculation tests (Vitest)
+npm test -- --run   # Domain, money, AI routes, capture and migration tests (Vitest)
 npm run typecheck
 npm run build
 ```
+
+`tests/migrations-rls.test.ts` runs the real `supabase/migrations` files on an embedded Postgres ([PGlite](https://pglite.dev), a dev dependency) with a stand-in for Supabase Auth, and checks row-level security and constraints.
 
 ## Project layout
 

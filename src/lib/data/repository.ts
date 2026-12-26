@@ -29,11 +29,22 @@ import type {
   CreateSaleInput,
   CustomerDetail,
   CustomerWithSummary,
+  CapturedPaymentResult,
+  EvidenceClaimResult,
   Payment,
+  PaymentEvidenceInput,
   PaymentEvidenceRecord,
   SaleDetail,
   SaleWithSummary,
 } from "@/lib/types";
+import {
+  detectDuplicatePaymentEvidence,
+  EVIDENCE_ALREADY_RECORDED,
+  EVIDENCE_IN_ANOTHER_WINDOW,
+  paymentEvidenceToExtraction,
+  pickEvidenceFields,
+} from "@/lib/ai/payment-draft";
+import { reportError } from "@/lib/monitoring";
 import { DEFAULT_DEMO_OWNER_ID, demoStore } from "./demo-store";
 
 export const DEMO_OWNER_COOKIE = "rekora_demo_owner";
@@ -796,6 +807,29 @@ export async function getBusinessSummary(
   });
 }
 
+/** Unlinked receipt claims older than this are purged on the business's next import. */
+export const EVIDENCE_CLAIM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** A claim taken by another request more recently than this is treated as in flight. */
+const EVIDENCE_CLAIM_IN_FLIGHT_MS = 5 * 60 * 1000;
+
+function isLinkedRow(row: Pick<PaymentEvidenceRecord, "payment_id">): boolean {
+  return row.payment_id !== null;
+}
+
+function evidenceFields(input: PaymentEvidenceInput) {
+  return {
+    image_hash: input.imageHash,
+    mime_type: input.mimeType,
+    extracted: input.extracted,
+    reference: input.reference,
+    direction: input.direction,
+    provider: input.provider,
+    amount_kobo: input.amountKobo,
+    paid_on: input.paidOn,
+  };
+}
+
+/** Confirmed (linked) receipt evidence for the current business, newest first. */
 export async function listPaymentEvidence(): Promise<PaymentEvidenceRecord[]> {
   if (!isSupabaseConfigured()) {
     const ownerId = await getDemoOwnerId();
@@ -807,7 +841,7 @@ export async function listPaymentEvidence(): Promise<PaymentEvidenceRecord[]> {
     await supabase
       .from("payment_evidence")
       .select("*")
-      .neq("status", "deleted")
+      .not("payment_id", "is", null)
       .order("created_at", { ascending: false })
       .limit(200),
     "Load payment evidence"
@@ -815,22 +849,55 @@ export async function listPaymentEvidence(): Promise<PaymentEvidenceRecord[]> {
   return (rows ?? []) as PaymentEvidenceRecord[];
 }
 
-export async function savePaymentEvidence(input: {
-  imageHash: string;
-  mimeType: "image/jpeg" | "image/png" | "image/webp";
-  extracted: Record<string, unknown>;
-  reference: string | null;
-  amountKobo: number | null;
-  status: "draft" | "confirmed" | "discarded" | "deleted";
-  paymentId?: string | null;
-}): Promise<ActionResult<PaymentEvidenceRecord>> {
+/**
+ * Server-side duplicate check against confirmed evidence: the same screenshot
+ * fingerprint, or the same reference with the same amount.
+ */
+export async function findEvidenceDuplicate(candidate: {
+  imageHash?: string | null;
+  reference?: string | null;
+  amountKobo?: number | null;
+}): Promise<string | null> {
+  const existing = (await listPaymentEvidence()).map(paymentEvidenceToExtraction);
+  return detectDuplicatePaymentEvidence(
+    {
+      direction: "unknown",
+      amountKobo: candidate.amountKobo ?? null,
+      paidOn: null,
+      reference: candidate.reference ?? null,
+      sender: null,
+      recipient: null,
+      counterparty: null,
+      description: null,
+      provider: null,
+      status: "unknown",
+      confidence: 0,
+      unconfirmedFields: [],
+      needsVerification: true,
+      source: "manual",
+      imageHash: candidate.imageHash ?? null,
+    },
+    existing
+  );
+}
+
+/**
+ * Takes (or re-takes) the evidence row for a screenshot so that only one
+ * request can record it. Nothing here is financial data: the row is a
+ * fingerprint plus extracted fields, and it is only linked to a payment after
+ * the owner's confirmed payment has been saved.
+ */
+export async function claimPaymentEvidence(
+  input: PaymentEvidenceInput,
+  claimRequestId: string
+): Promise<EvidenceClaimResult> {
   if (!/^[a-f0-9]{32,128}$/i.test(input.imageHash)) {
     return { ok: false, error: "Invalid image fingerprint.", code: "VALIDATION_ERROR" };
   }
 
   if (!isSupabaseConfigured()) {
     const ownerId = await getDemoOwnerId();
-    return demoStore.savePaymentEvidence(input, ownerId);
+    return demoStore.claimPaymentEvidence(input, claimRequestId, ownerId);
   }
 
   const business = await ensureSupabaseBusiness();
@@ -846,60 +913,97 @@ export async function savePaymentEvidence(input: {
   if (authError) throw new Error(`Auth check failed: ${authError.message}`);
   if (!user) return { ok: false, error: "Please sign in first.", code: "NOT_FOUND" };
 
+  // Retention: forget this business's abandoned claims. RLS scopes the delete
+  // to the owner's own rows.
+  const cutoff = new Date(Date.now() - EVIDENCE_CLAIM_TTL_MS).toISOString();
+  assertNoError(
+    await supabase
+      .from("payment_evidence")
+      .delete()
+      .eq("business_id", business.id)
+      .is("payment_id", null)
+      .lt("created_at", cutoff),
+    "Clean up old receipt claims"
+  );
+
+  const existing = unwrapOrThrow(
+    await supabase
+      .from("payment_evidence")
+      .select("*")
+      .eq("image_hash", input.imageHash)
+      .maybeSingle(),
+    "Look up this receipt"
+  ) as PaymentEvidenceRecord | null;
+
+  if (existing) {
+    if (isLinkedRow(existing)) {
+      return { ok: false, error: EVIDENCE_ALREADY_RECORDED, code: "DUPLICATE_WARNING" };
+    }
+    const heldByAnotherRequest =
+      Boolean(existing.claim_request_id) &&
+      existing.claim_request_id !== claimRequestId &&
+      Date.now() - Date.parse(existing.updated_at) < EVIDENCE_CLAIM_IN_FLIGHT_MS;
+    if (heldByAnotherRequest) {
+      return { ok: false, error: EVIDENCE_IN_ANOTHER_WINDOW, code: "DUPLICATE_WARNING" };
+    }
+
+    const updated = unwrapOrThrow(
+      await supabase
+        .from("payment_evidence")
+        .update({ ...evidenceFields(input), claim_request_id: claimRequestId })
+        .eq("id", existing.id)
+        .select("*")
+        .maybeSingle(),
+      "Take over this receipt"
+    ) as PaymentEvidenceRecord | null;
+    if (!updated) return { ok: false, error: "Evidence not found.", code: "NOT_FOUND" };
+    return { ok: true, data: updated, created: false };
+  }
+
   const { data, error } = await supabase
     .from("payment_evidence")
     .insert({
       business_id: business.id,
       created_by: user.id,
-      image_hash: input.imageHash,
-      mime_type: input.mimeType,
-      extracted: input.extracted,
-      reference: input.reference,
-      amount_kobo: input.amountKobo,
-      status: input.status,
-      payment_id: input.paymentId ?? null,
+      ...evidenceFields(input),
+      claim_request_id: claimRequestId,
     })
     .select("*")
     .single();
 
   if (error) {
+    // Another request claimed this screenshot between our lookup and insert.
     if (error.code === "23505") {
-      return {
-        ok: false,
-        error: "This screenshot was already imported.",
-        code: "DUPLICATE_WARNING",
-      };
+      return { ok: false, error: EVIDENCE_IN_ANOTHER_WINDOW, code: "DUPLICATE_WARNING" };
     }
     throw new Error(`Save payment evidence failed: ${error.message}`);
   }
 
-  return { ok: true, data: data as PaymentEvidenceRecord };
+  return { ok: true, data: data as PaymentEvidenceRecord, created: true };
 }
 
-export async function updatePaymentEvidence(input: {
-  id: string;
-  status: "draft" | "confirmed" | "discarded" | "deleted";
-  paymentId?: string | null;
-}): Promise<ActionResult<PaymentEvidenceRecord>> {
+/** Links a claimed receipt to the payment it produced. */
+export async function linkPaymentEvidence(
+  id: string,
+  link: { paymentId: string | null }
+): Promise<ActionResult<PaymentEvidenceRecord>> {
   if (!isSupabaseConfigured()) {
     const ownerId = await getDemoOwnerId();
-    return demoStore.updatePaymentEvidence(input, ownerId);
+    return demoStore.linkPaymentEvidence(id, link, ownerId);
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase
-    .from("payment_evidence")
-    .update({
-      status: input.status,
-      ...(input.paymentId !== undefined ? { payment_id: input.paymentId } : {}),
-    })
-    .eq("id", input.id)
-    .select("*")
-    .maybeSingle();
-
-  if (error) throw new Error(`Update payment evidence failed: ${error.message}`);
+  const data = unwrapOrThrow(
+    await supabase
+      .from("payment_evidence")
+      .update({ payment_id: link.paymentId, claim_request_id: null })
+      .eq("id", id)
+      .select("*")
+      .maybeSingle(),
+    "Link receipt to payment"
+  ) as PaymentEvidenceRecord | null;
   if (!data) return { ok: false, error: "Evidence not found.", code: "NOT_FOUND" };
-  return { ok: true, data: data as PaymentEvidenceRecord };
+  return { ok: true, data };
 }
 
 export async function deletePaymentEvidence(id: string): Promise<boolean> {
@@ -909,13 +1013,127 @@ export async function deletePaymentEvidence(id: string): Promise<boolean> {
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase
-    .from("payment_evidence")
-    .delete()
-    .eq("id", id)
-    .select("id")
-    .maybeSingle();
-
-  if (error) throw new Error(`Delete payment evidence failed: ${error.message}`);
+  const data = unwrapOrThrow(
+    await supabase
+      .from("payment_evidence")
+      .delete()
+      .eq("id", id)
+      .select("id")
+      .maybeSingle(),
+    "Delete payment evidence"
+  );
   return Boolean(data);
+}
+
+/**
+ * Saves a confirmed payment (or refund) and, when a receipt is attached,
+ * claims and links its evidence. Order matters:
+ *   1. claim the screenshot  -> a second tab recording the same receipt stops here
+ *   2. save the payment     -> the existing validated, idempotent addPayment path
+ *   3. link the evidence    -> a failure here is reported but never claims the
+ *                              payment failed
+ * If step 2 fails, a claim created in this call is removed again.
+ */
+export async function recordPaymentWithEvidence(
+  input: AddPaymentInput & { evidence?: PaymentEvidenceInput | null }
+): Promise<CapturedPaymentResult> {
+  let claim: PaymentEvidenceRecord | null = null;
+  let createdClaim = false;
+
+  // Only the confirmed receipt fields are stored, whatever else the client
+  // sends along with them.
+  const evidence = input.evidence
+    ? { ...input.evidence, extracted: pickEvidenceFields(input.evidence.extracted) }
+    : null;
+
+  if (evidence) {
+    const duplicate = await findEvidenceDuplicate({
+      imageHash: evidence.imageHash,
+      reference: evidence.reference,
+      amountKobo: evidence.amountKobo,
+    });
+    if (duplicate) return { ok: false, error: duplicate, code: "DUPLICATE_WARNING" };
+
+    const claimResult = await claimPaymentEvidence(
+      evidence,
+      input.clientRequestId
+    );
+    if (!claimResult.ok) return claimResult;
+    claim = claimResult.data;
+    createdClaim = claimResult.created;
+  }
+
+  const saved = await addPayment(input);
+  if (!saved.ok) {
+    if (createdClaim && claim) {
+      try {
+        await deletePaymentEvidence(claim.id);
+      } catch (error) {
+        reportError(error, { source: "evidence-release" });
+      }
+    }
+    return saved;
+  }
+
+  if (!claim) return { ok: true, data: saved.data, evidenceLinked: false };
+
+  const paymentId = await getPaymentIdByRequestId(input.clientRequestId);
+  const linked = await linkPaymentEvidence(claim.id, { paymentId });
+  if (!linked.ok) {
+    reportError(new Error(linked.error), { source: "evidence-link" });
+  }
+  return { ok: true, data: saved.data, evidenceLinked: linked.ok };
+}
+
+/**
+ * Active sales that already have money paid, for refund (money out) capture.
+ * Ordered newest first; optional customer-name filter.
+ */
+export async function listRefundableSales(
+  query: string = "",
+  limit = 20
+): Promise<SaleWithSummary[]> {
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.listRefundableSales(query, limit, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  let req = supabase
+    .from("sales_with_balance")
+    .select("*")
+    .eq("status_flag", "active")
+    .gt("paid_kobo", 0)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  const trimmed = query.trim();
+  if (trimmed) {
+    req = req.ilike("customer_name", `%${trimmed}%`);
+  }
+
+  return (unwrapOrThrow(await req, "Load refundable sales") ?? []) as SaleWithSummary[];
+}
+
+/** Resolves the payment created for a client request id (used to link evidence). */
+export async function getPaymentIdByRequestId(
+  clientRequestId: string
+): Promise<string | null> {
+  if (!clientRequestId.trim()) return null;
+
+  if (!isSupabaseConfigured()) {
+    const ownerId = await getDemoOwnerId();
+    return demoStore.getPaymentIdByRequestId(clientRequestId, ownerId);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const row = unwrapOrThrow(
+    await supabase
+      .from("payments")
+      .select("id")
+      .eq("client_request_id", clientRequestId)
+      .maybeSingle(),
+    "Find payment id by request id"
+  ) as { id: string } | null;
+  return row?.id ?? null;
 }

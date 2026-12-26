@@ -5,7 +5,7 @@ import { AppShell } from "@/components/app-shell";
 import { AssistantSettingsPanel } from "@/components/assistant-settings-panel";
 import { BusinessNamePrompt } from "@/components/business-name-prompt";
 import { signOutAction } from "@/app/actions";
-import { getDashboardData, listPaymentEvidence } from "@/lib/data/repository";
+import { getDashboardData } from "@/lib/data/repository";
 import { getSupportConfig, isSupabaseConfigured } from "@/lib/supabase/config";
 
 export const dynamic = "force-dynamic";
@@ -13,10 +13,7 @@ export const dynamic = "force-dynamic";
 export default async function HelpPage() {
   const support = getSupportConfig();
   const supabaseConfigured = isSupabaseConfigured();
-  const [dashboard, evidence] = await Promise.all([
-    getDashboardData(),
-    listPaymentEvidence(),
-  ]);
+  const dashboard = await getDashboardData();
 
   return (
     <AppShell
@@ -89,7 +86,7 @@ export default async function HelpPage() {
           </ul>
         </section>
 
-        <AssistantSettingsPanel evidence={evidence} />
+        <AssistantSettingsPanel />
 
         <AppLockSettings />
 

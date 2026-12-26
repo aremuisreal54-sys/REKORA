@@ -1,9 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { Mic, ScanLine, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
-import { deletePaymentEvidenceAction } from "@/app/actions";
+import { deletePaymentEvidenceAction, listPaymentEvidenceAction } from "@/app/actions";
 import type { ShakeSensitivity } from "@/lib/assistant-settings";
 import { formatCalendarDate } from "@/lib/dates";
 import { formatKoboAsNaira } from "@/lib/money";
@@ -16,22 +15,43 @@ const SENSITIVITIES: Array<{ value: ShakeSensitivity; label: string }> = [
   { value: "high", label: "Sensitive" },
 ];
 
-export function AssistantSettingsPanel({
-  evidence,
-}: {
-  evidence: PaymentEvidenceRecord[];
-}) {
-  const router = useRouter();
+/**
+ * Help > Voice & smart payment capture. Receipt evidence is loaded here, in
+ * the panel, rather than in the page: capture is an optional feature and the
+ * Help page must keep working even where its storage is not set up yet.
+ */
+export function AssistantSettingsPanel() {
   const {
     settings,
     updateSettings,
     requestMotionPermission,
     motionPermissionState,
   } = useAssistant();
-  const [records, setRecords] = useState(evidence);
+  const [records, setRecords] = useState<PaymentEvidenceRecord[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [motionMessage, setMotionMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setRecords(null);
+    setLoadError(null);
+    listPaymentEvidenceAction()
+      .then((list) => {
+        if (active) setRecords(list);
+      })
+      .catch(() => {
+        if (active) {
+          setLoadError(
+            "We couldn't load your saved receipt details right now. Payment capture may not be set up on this account yet — you can still record payments manually."
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleDelete = async (id: string) => {
     setBusyId(id);
@@ -39,13 +59,12 @@ export function AssistantSettingsPanel({
     try {
       const removed = await deletePaymentEvidenceAction(id);
       if (!removed) {
-        setError("That evidence was already removed.");
+        setError("That receipt detail was already removed.");
       } else {
-        setRecords((current) => current.filter((item) => item.id !== id));
-        router.refresh();
+        setRecords((current) => (current ?? []).filter((item) => item.id !== id));
       }
     } catch {
-      setError("Could not delete that evidence right now. Please try again.");
+      setError("Could not delete that receipt detail right now. Please try again.");
     } finally {
       setBusyId(null);
     }
@@ -55,7 +74,7 @@ export function AssistantSettingsPanel({
     const granted = await requestMotionPermission();
     if (!granted) {
       setMotionMessage(
-        "Motion access wasn't granted. You can still import receipts using the share or gallery buttons."
+        "Motion access wasn't granted. You can still import receipts with the share menu or from your gallery."
       );
       return;
     }
@@ -87,8 +106,10 @@ export function AssistantSettingsPanel({
                 Voice assistant
               </span>
               <span className="mt-0.5 block text-xs leading-relaxed text-muted">
-                Speak sales and payments. Microphone is requested only when you
-                tap the mic; REKORA never listens in the background.
+                Speak sales and payments. The microphone is used only while you
+                tap and hold the mic; REKORA never listens in the background.
+                Your voice note is sent to Google&apos;s AI to be transcribed and is
+                not stored.
               </span>
             </span>
           </span>
@@ -109,8 +130,9 @@ export function AssistantSettingsPanel({
                 Smart payment capture
               </span>
               <span className="mt-0.5 block text-xs leading-relaxed text-muted">
-                Share or import a payment screenshot to draft a payment. Raw
-                images are not stored; only a fingerprint and confirmed fields.
+                Share or import a payment screenshot to draft a payment or
+                refund. The picture is sent to Google&apos;s AI to be read and is
+                not stored; only a fingerprint and the fields you confirm are kept.
               </span>
             </span>
           </span>
@@ -118,12 +140,7 @@ export function AssistantSettingsPanel({
             type="checkbox"
             checked={settings.paymentCaptureEnabled}
             onChange={(e) =>
-              updateSettings({
-                paymentCaptureEnabled: e.target.checked,
-                shakeAssistEnabled: e.target.checked
-                  ? settings.shakeAssistEnabled
-                  : false,
-              })
+              updateSettings({ paymentCaptureEnabled: e.target.checked })
             }
             aria-label="Enable smart payment capture"
             className="mt-1 h-4.5 w-4.5 shrink-0 accent-[#176B52]"
@@ -146,8 +163,9 @@ export function AssistantSettingsPanel({
                 </span>
                 <span className="mt-0.5 block text-xs leading-relaxed text-muted">
                   Works <strong className="text-charcoal">only while REKORA is open</strong>{" "}
-                  on screen. It cannot detect shakes in other apps or capture
-                  another app&apos;s screen.
+                  on screen. Motion is read on your phone and never stored. It
+                  cannot detect shakes in other apps or capture another
+                  app&apos;s screen.
                 </span>
               </span>
             </span>
@@ -158,14 +176,23 @@ export function AssistantSettingsPanel({
               onChange={(e) =>
                 updateSettings({ shakeAssistEnabled: e.target.checked })
               }
-              aria-label="Enable foreground shake assist"
+              aria-label="Enable shake to open receipt import"
               className="mt-1 h-4.5 w-4.5 shrink-0 accent-[#176B52]"
             />
           </label>
 
+          {motionPermissionState === "unsupported" &&
+            settings.paymentCaptureEnabled && (
+              <p className="text-[11px] leading-relaxed text-muted">
+                This device has no motion sensor, so shake isn&apos;t available
+                here. Use the receipt button instead.
+              </p>
+            )}
+
           {settings.paymentCaptureEnabled &&
             settings.shakeAssistEnabled &&
-            motionPermissionState !== "granted" && (
+            motionPermissionState !== "granted" &&
+            motionPermissionState !== "unsupported" && (
               <button
                 type="button"
                 onClick={() => void handleEnableMotion()}
@@ -206,29 +233,41 @@ export function AssistantSettingsPanel({
       </div>
 
       <div className="rounded-xl bg-cream px-3.5 py-3 text-[11px] leading-relaxed text-charcoal">
-        <strong className="font-semibold">Platform note:</strong> As an installed
-        web app, REKORA uses your phone&apos;s normal share sheet, gallery and
-        file picker. We don&apos;t use Android MediaProjection, iOS system
-        screen capture, silent screenshots or background listening.
+        <strong className="font-semibold">What the platform allows:</strong> As a
+        web app, REKORA uses your phone&apos;s normal share menu (Android), gallery
+        and file picker. It does not use Android screen capture
+        (MediaProjection), iOS screen recording (ReplayKit), silent screenshots
+        or background listening.
       </div>
 
       <div className="space-y-2.5 border-t border-border pt-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wide text-charcoal">
-            Imported receipt evidence
+            Saved receipt details
           </h3>
-          <span className="text-[11px] text-muted">{records.length} saved</span>
+          <span className="text-[11px] text-muted">
+            {records ? `${records.length} saved` : ""}
+          </span>
         </div>
+        <p className="text-[11px] leading-relaxed text-muted">
+          Pictures are never stored. Each entry is a fingerprint and the fields
+          you confirmed, kept only to stop the same receipt being recorded
+          twice. Deleting an entry does not change the payment.
+        </p>
+        {loadError && (
+          <p role="alert" className="text-xs font-medium text-amber-800">
+            {loadError}
+          </p>
+        )}
         {error && (
           <p role="alert" className="text-xs font-medium text-rose-800">
             {error}
           </p>
         )}
-        {records.length === 0 ? (
-          <p className="text-xs text-muted">
-            No receipt fingerprints or drafts stored yet.
-          </p>
-        ) : (
+        {records && records.length === 0 && (
+          <p className="text-xs text-muted">No receipts recorded yet.</p>
+        )}
+        {records && records.length > 0 && (
           <ul className="space-y-1.5">
             {records.map((item) => (
               <li
@@ -237,21 +276,22 @@ export function AssistantSettingsPanel({
               >
                 <div className="min-w-0">
                   <p className="font-semibold text-charcoal">
+                    {item.direction === "sent" ? "Refund " : "Payment "}
                     {item.amount_kobo !== null
                       ? formatKoboAsNaira(item.amount_kobo)
                       : "Amount not read"}
                     {item.reference ? ` · ${item.reference}` : ""}
                   </p>
                   <p className="mt-0.5 text-[11px] text-muted">
-                    {formatCalendarDate(item.created_at.slice(0, 10))} ·{" "}
-                    {item.status}
+                    Recorded {formatCalendarDate(item.created_at.slice(0, 10))}
+                    {item.provider ? ` · ${item.provider}` : ""}
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={busyId === item.id}
                   onClick={() => void handleDelete(item.id)}
-                  aria-label="Delete receipt evidence"
+                  aria-label="Delete saved receipt details"
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-[11px] font-semibold text-muted transition hover:bg-rose-50 hover:text-rose-800 disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" />

@@ -1,23 +1,31 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ShakeSensitivity } from "./assistant-settings";
+import {
+  createShakeDetector,
+  pulseShakeFeedback,
+  SHAKE_THRESHOLDS,
+  type ShakeSensitivity,
+} from "@/lib/shake";
 
-const THRESHOLDS: Record<ShakeSensitivity, number> = {
-  low: 28,
-  medium: 19,
-  high: 13,
-};
-const COOLDOWN_MS = 8000;
+export type { ShakeSensitivity };
+
+type MotionPermission = "unknown" | "granted" | "denied" | "unsupported";
 
 interface DeviceMotionEventWithPermission extends DeviceMotionEvent {
   requestPermission?: () => Promise<"granted" | "denied">;
 }
 
 /**
- * Foreground-only shake assist: listens ONLY while REKORA is visible and the
- * user has enabled it. It cannot detect shakes while another app is foreground,
- * and never captures another app's screen.
+ * Foreground-only shake shortcut for Smart Payment Capture.
+ *
+ * Rules (also stated to the owner in Help):
+ *  - off until the owner turns it on; never fires when disabled;
+ *  - listens only while REKORA is the visible tab, and not while a sheet is
+ *    open, so the motion sensor is not kept running in the background;
+ *  - needs an intentional shake pattern (see lib/shake), with a cooldown;
+ *  - cannot detect shakes while another app is in the foreground, and never
+ *    captures another app's screen.
  */
 export function useShakeAssist(options: {
   enabled: boolean;
@@ -26,77 +34,82 @@ export function useShakeAssist(options: {
   onShake: () => void;
 }) {
   const { enabled, sensitivity, active, onShake } = options;
-  const [permissionState, setPermissionState] = useState<
-    "unknown" | "granted" | "denied" | "unsupported"
-  >("unknown");
-  const lastShakeRef = useRef(0);
-  const lastAccelerationRef = useRef<{ x: number; y: number; z: number } | null>(
-    null
-  );
+  const [permissionState, setPermissionState] =
+    useState<MotionPermission>("unknown");
   const onShakeRef = useRef(onShake);
   onShakeRef.current = onShake;
 
+  // Permission is only known once we can look at the API. iOS (13+) requires a
+  // user-gesture request, offered as a button in settings; we never prompt on load.
   useEffect(() => {
-    if (!enabled || active || typeof window === "undefined") return;
-    if (typeof window.DeviceMotionEvent === "undefined") {
-      setPermissionState("unsupported");
+    if (typeof window === "undefined" || typeof window.DeviceMotionEvent === "undefined") {
+      setPermissionState((current) => (current === "unknown" ? "unsupported" : current));
       return;
     }
-    // iOS 13+ requires an explicit user-gesture permission request; we don't
-    // silently prompt on load. The settings panel offers a "Enable motion" tap.
-    const motionWithPermission = window.DeviceMotionEvent as unknown as {
+    const ctor = window.DeviceMotionEvent as unknown as {
       requestPermission?: () => Promise<"granted" | "denied">;
     };
-    if (typeof motionWithPermission.requestPermission === "function") {
-      return;
+    if (typeof ctor.requestPermission !== "function") {
+      setPermissionState((current) => (current === "unknown" ? "granted" : current));
     }
-    setPermissionState("granted");
-  }, [enabled, active]);
+  }, []);
+
+  const listening = enabled && !active && permissionState === "granted";
 
   useEffect(() => {
-    if (!enabled || active || permissionState !== "granted") return;
+    if (!listening) return;
 
-    const threshold = THRESHOLDS[sensitivity];
+    const detector = createShakeDetector({
+      threshold: SHAKE_THRESHOLDS[sensitivity],
+    });
+    let attached = false;
+
     const handleMotion = (event: DeviceMotionEvent) => {
-      const acc = event.accelerationIncludingGravity;
-      if (!acc) return;
-      const x = acc.x ?? 0;
-      const y = acc.y ?? 0;
-      const z = acc.z ?? 0;
-      const prev = lastAccelerationRef.current;
-      lastAccelerationRef.current = { x, y, z };
-      if (!prev) return;
-
-      const delta =
-        Math.abs(x - prev.x) + Math.abs(y - prev.y) + Math.abs(z - prev.z);
-      const now = Date.now();
-      if (delta >= threshold && now - lastShakeRef.current > COOLDOWN_MS) {
-        lastShakeRef.current = now;
+      const acceleration = event.accelerationIncludingGravity;
+      if (detector.push(acceleration ? { x: acceleration.x, y: acceleration.y, z: acceleration.z } : null, Date.now())) {
+        pulseShakeFeedback(
+          typeof navigator !== "undefined" ? navigator.vibrate?.bind(navigator) : undefined
+        );
         onShakeRef.current();
       }
     };
 
-    const handleVisibility = () => {
-      if (document.hidden) {
-        lastAccelerationRef.current = null;
-      }
+    const detach = () => {
+      if (!attached) return;
+      attached = false;
+      window.removeEventListener("devicemotion", handleMotion);
+      detector.reset();
+    };
+    const attach = () => {
+      if (attached || document.hidden) return;
+      attached = true;
+      window.addEventListener("devicemotion", handleMotion);
     };
 
-    window.addEventListener("devicemotion", handleMotion);
+    // Keep the sensor off while the tab is hidden.
+    const handleVisibility = () => {
+      if (document.hidden) detach();
+      else attach();
+    };
+
+    attach();
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
-      window.removeEventListener("devicemotion", handleMotion);
       document.removeEventListener("visibilitychange", handleVisibility);
-      lastAccelerationRef.current = null;
+      detach();
     };
-  }, [enabled, active, permissionState, sensitivity]);
+  }, [listening, sensitivity]);
 
   const requestMotionPermission = async (): Promise<boolean> => {
-    if (typeof window === "undefined" || typeof window.DeviceMotionEvent === "undefined") {
+    if (
+      typeof window === "undefined" ||
+      typeof window.DeviceMotionEvent === "undefined"
+    ) {
       setPermissionState("unsupported");
       return false;
     }
-    const ctor = window.DeviceMotionEvent as unknown as DeviceMotionEventWithPermission;
+    const ctor =
+      window.DeviceMotionEvent as unknown as DeviceMotionEventWithPermission;
     if (typeof ctor.requestPermission !== "function") {
       setPermissionState("granted");
       return true;
